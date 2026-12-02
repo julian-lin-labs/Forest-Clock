@@ -447,6 +447,56 @@ class StorageLayer:
             return None
         return result[0].replace(tzinfo=timezone.utc)
 
+    def read_raw_ohlcv_partition(self, symbol: str, date_str: str) -> list[CryptoOhlcv1m]:
+        """读取指定 symbol + 日期分区下全部 Raw part 文件的原始记录（未去重）。
+
+        用于物化前的重复检测——物化会把同一 event_time 的多条记录去重合并，
+        所以"这个 event_time 到底被重复采集过几次"这个信息只存在于 Raw 层，
+        必须在物化之前读取才能看到。
+        """
+        from common.schema import AssetClass as _AC
+
+        _require_valid_symbol(symbol)
+        _require_valid_date_str(date_str)
+
+        raw_dir = os.path.join(
+            self._data_root, "raw", "crypto_ohlcv_1m", f"symbol={symbol}", f"date={date_str}"
+        )
+        if not os.path.isdir(raw_dir):
+            return []
+        part_files = [os.path.join(raw_dir, f) for f in os.listdir(raw_dir) if f.endswith(".parquet")]
+        if not part_files:
+            return []
+
+        file_list_sql = ", ".join(f"'{p.replace(chr(92), chr(47))}'" for p in part_files)
+        con = duckdb.connect()
+        try:
+            df = con.execute(
+                f"SELECT * FROM read_parquet([{file_list_sql}]) ORDER BY event_time"
+            ).fetchdf()
+        finally:
+            con.close()
+
+        records = []
+        for _, row in df.iterrows():
+            records.append(
+                CryptoOhlcv1m(
+                    event_time=row["event_time"].to_pydatetime().replace(tzinfo=timezone.utc),
+                    exchange_time=row["exchange_time"].to_pydatetime().replace(tzinfo=timezone.utc),
+                    received_at=row["received_at"].to_pydatetime().replace(tzinfo=timezone.utc),
+                    available_at=row["available_at"].to_pydatetime().replace(tzinfo=timezone.utc),
+                    ingested_at=row["ingested_at"].to_pydatetime().replace(tzinfo=timezone.utc),
+                    asset_class=_AC(row["asset_class"]),
+                    symbol=row["symbol"],
+                    source=row["source"],
+                    open=row["open"], high=row["high"], low=row["low"], close=row["close"],
+                    volume=row["volume"], quote_volume=row["quote_volume"],
+                    trade_count=int(row["trade_count"]),
+                    quality_flag=QualityFlag(row["quality_flag"]),
+                )
+            )
+        return records
+
     def get_existing_records_by_event_time(
         self, symbol: str, date_str: str
     ) -> dict[datetime, CryptoOhlcv1m]:
@@ -488,11 +538,61 @@ class StorageLayer:
         return pa.Table.from_pylist(rows)
 
 
+def replay_clean_from_raw(
+    storage: StorageLayer,
+    symbol: str,
+    date_str: str,
+    thresholds=None,
+) -> dict:
+    """从 Raw 层完整重放出 Clean 层：重跑隔离检查 + 物化 + 质量打标。
+
+    与单独调用 StorageLayer.materialize_clean_ohlcv() 不同——那个方法只做
+    "去重物化"，不会重新判断哪些记录是非法 OHLC（会被隔离）、也不会重新
+    计算 extreme_move/volume_outlier/duplicate_resolved 等打标。这意味着
+    如果只调用 materialize_clean_ohlcv() 来"重放"，结果会把 Raw 里原本
+    应该被隔离的非法记录也物化进 Clean，并且把所有历史打标重置为 'ok'——
+    这不是真正的"重放"，只是重新做了一次最基础的去重。
+
+    本函数是"重放"这个词真正应该做的事：完整重新执行一次
+    ingest_with_quality_pipeline() 的核心步骤（隔离 → 物化 → 整日质量检查 →
+    打标回写），但输入是 Raw 层已存在的全部记录，而不是"新采集到的记录"。
+    这样 Phase 1 验收标准"从 Raw 重放得到的 Clean 与原 Clean 逐行一致"
+    才是对"完整流水线重放"的真实验证，而不是对"物化这一个子步骤"的验证。
+
+    Args:
+        storage: StorageLayer 实例。
+        symbol: 交易对代码。
+        date_str: UTC 日期字符串。
+        thresholds: 质量检查阈值配置。
+
+    Returns:
+        与 ingest_with_quality_pipeline 结构一致的单日结果字典。
+    """
+    raw_records = storage.read_raw_ohlcv_partition(symbol, date_str)
+    if not raw_records:
+        return {"dates": [], "clean_rows": 0, "quarantined_rows": 0, "quality_summaries": {}}
+
+    # 重放时，"新记录"就是 Raw 层的全部历史记录——不存在"已有 Clean 记录"
+    # 这个概念（我们正是要重新生成 Clean），所以 revised 检测这里没有意义
+    # （没有可比较的"旧 Clean 值"），直接走隔离 + 物化 + 质量检查 + 打标。
+    # 复用 ingest_with_quality_pipeline 的核心逻辑，但先清空该分区的 Clean
+    # 文件，避免 get_existing_records_by_event_time 读到"重放前"的旧 Clean
+    # 内容干扰 revised 判断。
+    clean_path = os.path.join(
+        storage._data_root, "clean", "crypto_ohlcv_1m", f"symbol={symbol}", f"date={date_str}", "part.parquet"
+    )
+    if os.path.exists(clean_path):
+        os.remove(clean_path)
+
+    return ingest_with_quality_pipeline(storage, symbol, raw_records, thresholds, _skip_raw_write=True)
+
+
 def ingest_with_quality_pipeline(
     storage: StorageLayer,
     symbol: str,
     new_records: list[CryptoOhlcv1m],
     thresholds=None,
+    _skip_raw_write: bool = False,
 ) -> dict:
     """完整的"采集 → Raw → 质量检查（整日分区) → 打标 → Clean/Quarantine"流水线。
 
@@ -507,6 +607,9 @@ def ingest_with_quality_pipeline(
         symbol: 交易对代码。
         new_records: 本次新采集到的记录（尚未经过任何质量处理）。
         thresholds: 质量检查阈值配置（quality.checks.QualityThresholds）。
+        _skip_raw_write: 内部参数，仅供 replay_clean_from_raw() 使用——重放场景下
+            Raw 层已经存在这些记录（它们本来就是从 Raw 读出来的），不需要再写一次。
+            外部调用方不应传这个参数。
 
     Returns:
         {"dates": [...], "clean_rows": int, "quarantined_rows": int,
@@ -515,6 +618,7 @@ def ingest_with_quality_pipeline(
     from quality.checks import (
         apply_quality_flags,
         check_revised_values,
+        check_duplicates,
         run_quality_checks_on_partition,
         validate_ohlc_integrity,
     )
@@ -522,8 +626,10 @@ def ingest_with_quality_pipeline(
     if not new_records:
         return {"dates": [], "clean_rows": 0, "quarantined_rows": 0, "quality_summaries": {}}
 
-    # 1. 原始数据原样写入 Raw，不做任何修改（证据层）。
-    storage.write_raw_ohlcv(new_records)
+    # 1. 原始数据原样写入 Raw，不做任何修改（证据层）。重放场景跳过这一步
+    #    （数据本来就来自 Raw，重写一次没有意义，还会产生多余的 part 文件）。
+    if not _skip_raw_write:
+        storage.write_raw_ohlcv(new_records)
 
     dates = sorted({r.event_time.astimezone(timezone.utc).date().isoformat() for r in new_records})
 
@@ -547,6 +653,14 @@ def ingest_with_quality_pipeline(
             total_quarantined_rows += len(quarantined_records)
         quarantined_event_times = {r.event_time for r in quarantined_records}
 
+        # 3b. 重复检测必须在"物化前的 Raw 层全部记录"上做，而不是物化后的
+        #     Clean 层——物化阶段本身就会把重复的 event_time 去重合并成一条，
+        #     所以如果检测发生在物化之后，重复问题永远查不到（这是本次冒烟
+        #     测试发现的真实缺口）。这里读取该分区全部 Raw part 文件，统计
+        #     每个 event_time 出现的次数。
+        raw_rows_for_duplicate_check = storage.read_raw_ohlcv_partition(symbol, date_str)
+        duplicate_issues = check_duplicates(raw_rows_for_duplicate_check)
+
         # 4. 物化进 Clean，显式排除本次隔离的 event_time（Raw 层已原样保留
         #    这些记录作为证据，但它们不应出现在 Clean 层里）。
         clean_rows = storage.materialize_clean_ohlcv(
@@ -557,6 +671,13 @@ def ingest_with_quality_pipeline(
         summary = run_quality_checks_on_partition(storage, symbol, date_str, thresholds)
         if revised_issues:
             summary.issues.extend(revised_issues)
+        if duplicate_issues:
+            # 避免与 run_quality_checks_on_partition 内部可能产生的 duplicate
+            # 判断重复叠加（Clean 层物化后通常不会再有重复，但防御性去重）。
+            existing_types_and_times = {(i.issue_type, i.event_time) for i in summary.issues}
+            for di in duplicate_issues:
+                if (di.issue_type, di.event_time) not in existing_types_and_times:
+                    summary.issues.append(di)
         quality_summaries[date_str] = summary
 
         # 6. 把检查结果真实落盘：读出整日 Clean 记录，打标，再原子写回。
