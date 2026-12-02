@@ -1,0 +1,55 @@
+# ===== TradingBox .gitignore =====
+# 严格排除数据、密钥、环境与缓存文件（基线 0.0 合规要求）
+
+# 数据目录（不入库）
+data/
+*.parquet
+*.duckdb
+*.db
+
+# 密钥与环境变量
+.env
+.env.*
+*.key
+*.pem
+*secret*
+*credentials*
+secrets/
+
+# Python 虚拟环境
+.venv/
+venv/
+env/
+ENV/
+
+# Python 缓存与构建产物
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.Python
+
+# pytest / 覆盖率
+.pytest_cache/
+.coverage
+htmlcov/
+coverage.xml
+.tox/
+
+# 实验与日志输出（本地产物，不入库）
+experiments/*.log
+experiments/runs/
+logs/
+*.log
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Jupyter
+.ipynb_checkpoints/
