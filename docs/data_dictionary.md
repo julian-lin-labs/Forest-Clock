@@ -64,6 +64,19 @@
 
 ### 2.2 `crypto_derivatives` —— 衍生品基础数据（资金费率、未平仓量）
 
+> **重要说明（Phase 1 修复补充）：**
+> - 资金费率（`funding_rate`）与未平仓量（`open_interest`）数据来自 **Binance USDT 本位合约
+>   （Futures）产品线**，与 `crypto_ohlcv_1m` 的现货（Spot）K 线不是同一产品线——
+>   现货本身没有资金费率概念。调用的接口 base path 也不同（`/fapi/v1/...`、
+>   `/futures/data/...`，见 `src/ingest/derivatives.py`），但同样无需 API Key、
+>   同样走公开行情域名。
+> - 未平仓量历史接口（`openInterestHist`）只支持查询**最近约 30 天**的数据，
+>   这是 Binance 公开接口本身的限制，不是本系统施加的约束；更早期的历史数据
+>   目前没有官方批量回补渠道。
+> - `available_at` 取值规则：与 `crypto_ohlcv_1m` 一致，
+>   `available_at = max(event_time, received_at)`（实时采集场景），
+>   `received_at` 的取值必须在拿到 HTTP 响应之后，不得把重试等待时间计入。
+
 | 字段 | 类型 | 单位/格式 | 说明 |
 |---|---|---|---|
 | `event_time` | TIMESTAMP (UTC) | - | 该记录对应的业务时间点（资金费率结算时间 / OI 快照时间） |

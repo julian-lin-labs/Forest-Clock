@@ -1,34 +1,106 @@
 """
-数据质量检查：K 线缺失、重复、乱序、极端跳变、成交量异常检测。
+数据质量检查：K 线缺失、重复、乱序、极端跳变、成交量异常检测，以及非法 OHLC 隔离。
 
 对应基线 Phase 1 交付物 4：
     "检测缺失 K 线、重复、乱序、极端跳变、成交量异常；每次运行输出一份质量摘要，
      每个问题写入 quality_flag。"
 
-本模块只做"检测与报告"，不做"自动修复"——修复（如缺口回补）是 ingest 层的职责，
-quality 模块发现问题后，由上层调用方决定是否触发回补，保持单一职责。
+本次修复（Phase 1 fix review，二）重新定义了异常处理三类（写入 docs/quality_spec.md）：
+1. **隔离，不进 Clean**：最高价低于开盘/收盘价、最低价高于开盘/收盘价、
+   任一价格不大于 0、成交量为负——这些是物理上不可能的 OHLC 组合，
+   由 validate_ohlc_integrity() 识别并隔离，不参与后续任何打标/统计。
+2. **打标保留，进 Clean**：extreme_move、volume_outlier、revised、
+   backfilled、duplicate_resolved——这些记录仍然是"看起来真实"的市场数据，
+   只是需要下游在使用时留意，quality_flag 必须真实落盘（由
+   apply_quality_flags() 完成，调用方必须用它返回的记录写入 Clean，
+   不能只打印摘要）。
+3. **不打标**：out_of_order（排序后处理，摘要计数）、missing_gap（列入摘要
+   并写缺口清单供补数，不是单条记录的字段问题，没有单条记录可打标）。
+
+质量检查执行时应针对"整日分区"而非单次新拉的批次，才能发现跨批次缺口——
+这由 run_quality_checks_on_partition() 实现，从存储层读取该 symbol+日期的
+全部 Clean 记录后再检查，而不是只看本次 ingest 调用传入的新记录。
+
+阈值可通过 configs/quality_thresholds.yaml 按 symbol 配置，见
+load_quality_thresholds()。
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import logging
+import os
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
+
+import yaml
 
 from common.schema import CryptoOhlcv1m, QualityFlag
 
-# 收盘价相邻两根 K 线跳变超过此比例，视为"极端跳变"需要人工关注
-# （不代表一定是错误数据，加密货币确实会有短时剧烈波动，这里只是标记可疑）。
-DEFAULT_EXTREME_MOVE_THRESHOLD = 0.20  # 20%
+logger = logging.getLogger(__name__)
 
-# 成交量相对该 symbol 近期中位数的倍数超过此值，标记为"成交量异常"
+# 默认阈值（当 configs/quality_thresholds.yaml 不存在，或某个 symbol 未配置时使用）。
+DEFAULT_EXTREME_MOVE_THRESHOLD = 0.20  # 20%
 DEFAULT_VOLUME_OUTLIER_MULTIPLIER = 10.0
+
+DEFAULT_QUALITY_THRESHOLDS_PATH = "configs/quality_thresholds.yaml"
+
+
+@dataclass
+class QualityThresholds:
+    """单个 symbol 的质量检查阈值集合。"""
+
+    extreme_move_threshold: float = DEFAULT_EXTREME_MOVE_THRESHOLD
+    volume_outlier_multiplier: float = DEFAULT_VOLUME_OUTLIER_MULTIPLIER
+    expected_interval_minutes: int = 1
+
+
+def load_quality_thresholds(
+    symbol: str, config_path: str = DEFAULT_QUALITY_THRESHOLDS_PATH
+) -> QualityThresholds:
+    """从 configs/quality_thresholds.yaml 加载指定 symbol 的阈值配置。
+
+    配置文件格式示例：
+        default:
+          extreme_move_threshold: 0.20
+          volume_outlier_multiplier: 10.0
+          expected_interval_minutes: 1
+        BTCUSDT:
+          extreme_move_threshold: 0.15
+        ETHUSDT:
+          extreme_move_threshold: 0.25
+          volume_outlier_multiplier: 8.0
+
+    未配置的字段回退到 "default" 段；"default" 段也缺失的字段回退到
+    QualityThresholds 的 dataclass 默认值；配置文件整个不存在时，直接
+    返回全默认值（不报错，保证在没有配置文件的环境里也能正常工作）。
+    """
+    if not os.path.exists(config_path):
+        return QualityThresholds()
+
+    with open(config_path, encoding="utf-8") as f:
+        config = yaml.safe_load(f) or {}
+
+    default_section = config.get("default", {})
+    symbol_section = config.get(symbol, {})
+
+    merged = {**default_section, **symbol_section}
+
+    return QualityThresholds(
+        extreme_move_threshold=merged.get(
+            "extreme_move_threshold", DEFAULT_EXTREME_MOVE_THRESHOLD
+        ),
+        volume_outlier_multiplier=merged.get(
+            "volume_outlier_multiplier", DEFAULT_VOLUME_OUTLIER_MULTIPLIER
+        ),
+        expected_interval_minutes=merged.get("expected_interval_minutes", 1),
+    )
 
 
 @dataclass
 class QualityIssue:
     """单条质量问题记录。"""
 
-    issue_type: str  # "missing_gap" / "duplicate" / "out_of_order" / "extreme_move" / "volume_outlier"
+    issue_type: str
     description: str
     event_time: datetime | None = None
     extra: dict = field(default_factory=dict)
@@ -40,17 +112,17 @@ class QualitySummary:
 
     symbol: str
     total_records: int
-    issues: list[QualityIssue] = field(default_factory=list)
+    issues: list = field(default_factory=list)
+    quarantined_count: int = 0
 
     @property
     def issue_count(self) -> int:
         return len(self.issues)
 
-    def by_type(self, issue_type: str) -> list[QualityIssue]:
+    def by_type(self, issue_type: str) -> list:
         return [i for i in self.issues if i.issue_type == issue_type]
 
     def to_report_dict(self) -> dict:
-        """转换为可直接打印/写入日志的摘要字典（命令行报告用）。"""
         type_counts: dict[str, int] = {}
         for issue in self.issues:
             type_counts[issue.issue_type] = type_counts.get(issue.issue_type, 0) + 1
@@ -59,16 +131,70 @@ class QualitySummary:
             "total_records": self.total_records,
             "total_issues": self.issue_count,
             "issue_counts_by_type": type_counts,
+            "quarantined_count": self.quarantined_count,
         }
+
+
+# ---------------------------------------------------------------------------
+# 第一类：隔离，不进 Clean
+# ---------------------------------------------------------------------------
+
+
+def validate_ohlc_integrity(
+    records: list[CryptoOhlcv1m],
+) -> tuple[list[CryptoOhlcv1m], list[CryptoOhlcv1m]]:
+    """检测物理上不可能的 OHLC 组合，隔离这些记录。
+
+    隔离条件（任一满足即隔离）：
+    - high < open 或 high < close（最高价低于开盘或收盘价）
+    - low > open 或 low > close（最低价高于开盘或收盘价）
+    - open <= 0 或 high <= 0 或 low <= 0 或 close <= 0（任一价格不大于 0）
+    - volume < 0（成交量为负）
+
+    Args:
+        records: 待校验的记录列表。
+
+    Returns:
+        (合法记录列表, 被隔离记录列表)，两者加起来等于输入长度，顺序保持。
+    """
+    valid: list[CryptoOhlcv1m] = []
+    quarantined: list[CryptoOhlcv1m] = []
+
+    for r in records:
+        is_invalid = (
+            r.high < r.open
+            or r.high < r.close
+            or r.low > r.open
+            or r.low > r.close
+            or r.open <= 0
+            or r.high <= 0
+            or r.low <= 0
+            or r.close <= 0
+            or r.volume < 0
+        )
+        if is_invalid:
+            quarantined.append(r)
+        else:
+            valid.append(r)
+
+    if quarantined:
+        logger.warning(
+            "隔离 %d 条非法 OHLC 记录（high/low/价格<=0/成交量为负）。",
+            len(quarantined),
+        )
+
+    return valid, quarantined
+
+
+# ---------------------------------------------------------------------------
+# 检测函数（在已通过 OHLC 合法性校验的记录集合上运行）
+# ---------------------------------------------------------------------------
 
 
 def check_missing_bars(
     records: list[CryptoOhlcv1m], expected_interval: timedelta = timedelta(minutes=1)
 ) -> list[QualityIssue]:
-    """检测时间序列中缺失的 K 线（两条记录之间的时间间隔大于预期周期）。
-
-    要求 records 已按 event_time 升序排列。
-    """
+    """检测时间序列中缺失的 K 线。要求 records 已按 event_time 升序排列。"""
     issues: list[QualityIssue] = []
     for prev, curr in zip(records, records[1:]):
         gap = curr.event_time - prev.event_time
@@ -82,7 +208,12 @@ def check_missing_bars(
                         f"之间缺失约 {missing_count} 根 K 线"
                     ),
                     event_time=curr.event_time,
-                    extra={"missing_count": missing_count, "gap_seconds": gap.total_seconds()},
+                    extra={
+                        "missing_count": missing_count,
+                        "gap_seconds": gap.total_seconds(),
+                        "gap_start": prev.event_time.isoformat(),
+                        "gap_end": curr.event_time.isoformat(),
+                    },
                 )
             )
     return issues
@@ -109,7 +240,12 @@ def check_duplicates(records: list[CryptoOhlcv1m]) -> list[QualityIssue]:
 
 
 def check_out_of_order(records: list[CryptoOhlcv1m]) -> list[QualityIssue]:
-    """检测时间乱序（输入列表未按 event_time 严格升序排列）。"""
+    """检测时间乱序（输入列表未按 event_time 严格升序排列）。
+
+    out_of_order 本身不打标到单条记录（排序后处理，摘要计数），但
+    apply_quality_flags() 仍需要知道哪些记录涉及乱序，以便在摘要里完整
+    统计——即便最终 quality_flag 不改变这些记录。
+    """
     issues: list[QualityIssue] = []
     for prev, curr in zip(records, records[1:]):
         if curr.event_time < prev.event_time:
@@ -155,7 +291,7 @@ def check_volume_outliers(
     records: list[CryptoOhlcv1m],
     multiplier: float = DEFAULT_VOLUME_OUTLIER_MULTIPLIER,
 ) -> list[QualityIssue]:
-    """检测成交量相对中位数异常偏高的记录（简单中位数倍数法，Phase 1 够用）。"""
+    """检测成交量相对中位数异常偏高的记录。"""
     if len(records) < 3:
         return []
 
@@ -184,26 +320,122 @@ def check_volume_outliers(
     return issues
 
 
+def check_revised_values(
+    previous_records_by_event_time: dict[datetime, CryptoOhlcv1m],
+    new_records: list[CryptoOhlcv1m],
+) -> list[QualityIssue]:
+    """检测同一 (symbol, event_time) 键在不同采集批次之间数值发生变化（revised）。
+
+    对应修复要求一.1：同一键多次采集数值不一致时，quality_flag 记为 revised
+    并写日志，不静默覆盖。本函数只做检测，真正的"保留哪个值、如何标记"由
+    storage 层的 materialize_clean_ohlcv 结合本函数的结果执行。
+    """
+    issues: list[QualityIssue] = []
+    for new_record in new_records:
+        old_record = previous_records_by_event_time.get(new_record.event_time)
+        if old_record is None:
+            continue
+        if (
+            old_record.open != new_record.open
+            or old_record.high != new_record.high
+            or old_record.low != new_record.low
+            or old_record.close != new_record.close
+            or old_record.volume != new_record.volume
+        ):
+            issues.append(
+                QualityIssue(
+                    issue_type="revised",
+                    description=(
+                        f"{new_record.event_time.isoformat()} 的数值在重复采集后发生变化："
+                        f"close {old_record.close} -> {new_record.close}"
+                    ),
+                    event_time=new_record.event_time,
+                    extra={
+                        "old_close": old_record.close,
+                        "new_close": new_record.close,
+                    },
+                )
+            )
+            logger.warning(
+                "检测到数值修订（revised）：%s close %s -> %s",
+                new_record.event_time.isoformat(),
+                old_record.close,
+                new_record.close,
+            )
+    return issues
+
+
 def run_quality_checks(
     symbol: str,
     records: list[CryptoOhlcv1m],
-    expected_interval: timedelta = timedelta(minutes=1),
+    thresholds: QualityThresholds | None = None,
 ) -> QualitySummary:
-    """对给定记录集合运行全部质量检查，返回汇总报告。
+    """对给定记录集合运行全部质量检查（不含隔离——隔离应在调用前先用
+    validate_ohlc_integrity() 完成，传入本函数的应是已通过合法性校验的记录）。
 
-    注意：传入的 records 应已按 event_time 排序（out_of_order 检查会指出
-    若未排序时发现的问题，但其余检查假设基本有序以得出有意义的结果）。
+    Args:
+        symbol: 交易对代码。
+        records: 待检查的记录（应已通过 validate_ohlc_integrity 的合法性校验）。
+        thresholds: 阈值配置；为 None 时使用全局默认值（不按 symbol 区分）。
     """
+    thresholds = thresholds or QualityThresholds()
+    expected_interval = timedelta(minutes=thresholds.expected_interval_minutes)
+
     issues: list[QualityIssue] = []
     issues.extend(check_out_of_order(records))
     issues.extend(check_duplicates(records))
 
     sorted_records = sorted(records, key=lambda r: r.event_time)
     issues.extend(check_missing_bars(sorted_records, expected_interval))
-    issues.extend(check_extreme_moves(sorted_records))
-    issues.extend(check_volume_outliers(sorted_records))
+    issues.extend(
+        check_extreme_moves(sorted_records, thresholds.extreme_move_threshold)
+    )
+    issues.extend(
+        check_volume_outliers(sorted_records, thresholds.volume_outlier_multiplier)
+    )
 
     return QualitySummary(symbol=symbol, total_records=len(records), issues=issues)
+
+
+def run_quality_checks_on_partition(
+    storage, symbol: str, date_str: str, thresholds: QualityThresholds | None = None
+) -> QualitySummary:
+    """对指定 symbol + 日期的"整日 Clean 分区"运行质量检查，而不是只看本次
+    新拉的批次——这样才能发现批次边界附近的跨批缺口（二节要求）。
+
+    Args:
+        storage: StorageLayer 实例，用于读取该分区的全部 Clean 记录。
+        symbol: 交易对代码。
+        date_str: UTC 日期字符串，如 "2026-12-01"。
+        thresholds: 阈值配置。
+
+    Returns:
+        基于整日数据计算出的 QualitySummary。
+    """
+    from common.schema import AssetClass, QualityFlag as _QF  # 避免循环引用问题的局部导入保护
+
+    df = storage.query_clean_ohlcv_partition(symbol, date_str).fetchdf()
+
+    records = []
+    for _, row in df.iterrows():
+        records.append(
+            CryptoOhlcv1m(
+                event_time=row["event_time"].to_pydatetime(),
+                exchange_time=row["exchange_time"].to_pydatetime(),
+                received_at=row["received_at"].to_pydatetime(),
+                available_at=row["available_at"].to_pydatetime(),
+                ingested_at=row["ingested_at"].to_pydatetime(),
+                asset_class=AssetClass(row["asset_class"]),
+                symbol=row["symbol"],
+                source=row["source"],
+                open=row["open"], high=row["high"], low=row["low"], close=row["close"],
+                volume=row["volume"], quote_volume=row["quote_volume"],
+                trade_count=int(row["trade_count"]),
+                quality_flag=_QF(row["quality_flag"]),
+            )
+        )
+
+    return run_quality_checks(symbol, records, thresholds)
 
 
 def apply_quality_flags(
@@ -211,12 +443,11 @@ def apply_quality_flags(
 ) -> list[CryptoOhlcv1m]:
     """根据质量检查结果，把存在问题的记录的 quality_flag 更新为对应标记。
 
-    由于 CryptoOhlcv1m 是不可变 dataclass（frozen=True），本函数返回一份
-    新的记录列表，而不是原地修改。
-
-    标记优先级：duplicate_resolved > suspect_outlier（跳变/成交量异常）> 原值。
-    一条记录若同时触发多种问题，只保留优先级最高的一个 flag（quality_flag
-    字段设计为单值枚举，不支持多值叠加，复合问题的完整细节应参考质量摘要日志）。
+    标记优先级（高到低）：duplicate_resolved > revised > suspect_outlier
+    （extreme_move/volume_outlier）> 原值。out_of_order 不改变 quality_flag
+    （按二节约定，这类问题不打标到单条记录，只在摘要里计数），这里显式
+    补全了 out_of_order 的处理路径（即"确认不打标"），避免这类问题被
+    漏判成"未处理"。
     """
     flagged_event_times: dict[datetime, QualityFlag] = {}
 
@@ -225,22 +456,29 @@ def apply_quality_flags(
             continue
         if issue.issue_type == "duplicate":
             flagged_event_times[issue.event_time] = QualityFlag.DUPLICATE_RESOLVED
-        elif issue.issue_type in ("extreme_move", "volume_outlier"):
+        elif issue.issue_type == "revised":
             if flagged_event_times.get(issue.event_time) != QualityFlag.DUPLICATE_RESOLVED:
+                flagged_event_times[issue.event_time] = QualityFlag.REVISED
+        elif issue.issue_type in ("extreme_move", "volume_outlier"):
+            if flagged_event_times.get(issue.event_time) not in (
+                QualityFlag.DUPLICATE_RESOLVED,
+                QualityFlag.REVISED,
+            ):
                 flagged_event_times[issue.event_time] = QualityFlag.SUSPECT_OUTLIER
+        elif issue.issue_type == "out_of_order":
+            # 显式确认：out_of_order 不改变 quality_flag，只在摘要里计数。
+            # 这个分支本身什么都不做，但存在的目的是让"out_of_order 被
+            # 有意识地处理过"这件事在代码里可见，不是被遗漏的分支。
+            continue
+        elif issue.issue_type == "missing_gap":
+            # missing_gap 是区间性问题，不对应单条记录，不在这里打标。
+            continue
 
     result = []
     for r in records:
         new_flag = flagged_event_times.get(r.event_time, r.quality_flag)
         if new_flag != r.quality_flag:
-            result.append(_replace_quality_flag(r, new_flag))
+            result.append(replace(r, quality_flag=new_flag))
         else:
             result.append(r)
     return result
-
-
-def _replace_quality_flag(record: CryptoOhlcv1m, new_flag: QualityFlag) -> CryptoOhlcv1m:
-    """返回一份 quality_flag 被替换的新记录（因 CryptoOhlcv1m 是 frozen dataclass）。"""
-    from dataclasses import replace
-
-    return replace(record, quality_flag=new_flag)

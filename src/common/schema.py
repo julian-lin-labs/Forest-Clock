@@ -44,6 +44,7 @@ class QualityFlag(str, Enum):
     DUPLICATE_RESOLVED = "duplicate_resolved"
     SUSPECT_OUTLIER = "suspect_outlier"
     EXCHANGE_TIME_MISSING = "exchange_time_missing"
+    REVISED = "revised"
 
 
 class DerivativeMetricType(str, Enum):
