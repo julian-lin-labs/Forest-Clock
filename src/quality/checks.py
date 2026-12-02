@@ -30,7 +30,7 @@ from __future__ import annotations
 import logging
 import os
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import yaml
 
@@ -418,13 +418,17 @@ def run_quality_checks_on_partition(
 
     records = []
     for _, row in df.iterrows():
+        # 存储层内部的时间列是不带时区的裸 UTC 值（见 common.schema.to_naive_utc），
+        # 这里重建 CryptoOhlcv1m 记录时必须把 tzinfo=UTC 加回去，否则这里产生的
+        # event_time 与调用方（如 apply_quality_flags 的 flagged_event_times 字典键）
+        # 持有的带时区 event_time 不相等，会导致打标匹配不上。
         records.append(
             CryptoOhlcv1m(
-                event_time=row["event_time"].to_pydatetime(),
-                exchange_time=row["exchange_time"].to_pydatetime(),
-                received_at=row["received_at"].to_pydatetime(),
-                available_at=row["available_at"].to_pydatetime(),
-                ingested_at=row["ingested_at"].to_pydatetime(),
+                event_time=row["event_time"].to_pydatetime().replace(tzinfo=timezone.utc),
+                exchange_time=row["exchange_time"].to_pydatetime().replace(tzinfo=timezone.utc),
+                received_at=row["received_at"].to_pydatetime().replace(tzinfo=timezone.utc),
+                available_at=row["available_at"].to_pydatetime().replace(tzinfo=timezone.utc),
+                ingested_at=row["ingested_at"].to_pydatetime().replace(tzinfo=timezone.utc),
                 asset_class=AssetClass(row["asset_class"]),
                 symbol=row["symbol"],
                 source=row["source"],

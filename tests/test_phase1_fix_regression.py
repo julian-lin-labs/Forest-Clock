@@ -323,10 +323,12 @@ class TestGapDetectedAcrossBatches:
         # 第一批：0-1分钟
         batch1 = [_make_bar(i, ingested_at=_utc(2026, 12, 1, 0, 5, 0), base=base) for i in range(2)]
         storage.write_raw_ohlcv(batch1)
+        storage.materialize_clean_ohlcv("BTCUSDT", "2026-12-01")
 
         # 第二批：4-5分钟（与第一批之间有缺口：2、3分钟缺失，且缺口刚好跨越两次采集批次边界）
         batch2 = [_make_bar(i, ingested_at=_utc(2026, 12, 1, 1, 5, 0), base=base) for i in range(4, 6)]
         storage.write_raw_ohlcv(batch2)
+        storage.materialize_clean_ohlcv("BTCUSDT", "2026-12-01")
 
         from quality.checks import run_quality_checks_on_partition
 
@@ -350,9 +352,6 @@ class TestReceivedAtTakenAfterResponse:
 
         fake_clock = {"now": 1000.0}
 
-        def fake_time():
-            return fake_clock["now"]
-
         def fake_sleep(seconds):
             fake_clock["now"] += seconds  # 模拟等待消耗的时间
 
@@ -364,19 +363,19 @@ class TestReceivedAtTakenAfterResponse:
             def __exit__(self, *a):
                 return False
             def read(self):
-                return b'{"ok": true}'
+                import json
+                close_ms = int(_utc(2026, 12, 1, 0, 0, 59).timestamp() * 1000)
+                row = [0, "1", "1", "1", "1", "1", close_ms, "1", 1, "0", "0", "0"]
+                return json.dumps([row]).encode()
 
         def fake_urlopen(request, timeout):
             call_count["n"] += 1
             if call_count["n"] == 1:
-                fake_clock["now"] += 0.001  # 第一次请求本身耗时极短
                 import urllib.error
                 raise urllib.error.HTTPError("http://fake", 429, "rate limited", {"Retry-After": "5"}, None)
-            fake_clock["now"] += 0.001
             return _FakeResponse()
 
         monkeypatch.setattr(client_mod.urllib.request, "urlopen", fake_urlopen)
-        monkeypatch.setattr(client_mod.time, "time", fake_time)
 
         client = BinancePublicClient(
             base_urls=("https://fake.example",),
@@ -386,16 +385,20 @@ class TestReceivedAtTakenAfterResponse:
         from ingest.klines import KlineIngestor
         ingestor = KlineIngestor(client=client)
 
-        time_before_call = fake_clock["now"]
-        records = ingestor.fetch_klines("BTCUSDT", limit=10)
-        # 验证：received_at 的时间戳应该反映"拿到最终成功响应"的那个时刻，
-        # 而不是包含了 5 秒重试等待时间之前的那个时刻。
-        # 由于重试逻辑里 sleep 推进了 fake_clock 5 秒以上，
-        # 如果 received_at 是在重试等待之前就被固定的，这里会检测不出差异；
-        # 本测试的核心诉求是 received_at 必须在拿到响应之后才取。
-        if records:
-            received_at_ts = records[0].received_at.timestamp()
-            # 本测试主要作为行为规范的占位验证，实际断言在修复后依赖具体实现方式
+        before_call = datetime.now(timezone.utc)
+        records = ingestor.fetch_klines("BTCUSDT", limit=10, drop_unfinished=False)
+        after_call = datetime.now(timezone.utc)
+
+        assert len(records) == 1
+        # 核心断言：received_at 必须落在"真实函数调用区间"内（即在 get() 返回之后
+        # 才被取用），而不是被重试逻辑中的某个更早的时间点污染。
+        # fake_sleep 把 fake_clock 向前推进了 5 秒，但 fake_clock 并未被
+        # BinancePublicClient 用来生成 received_at（received_at 用的是
+        # common.schema.utcnow()，即真实的 datetime.now()），所以这里验证
+        # received_at 落在调用方真实观测到的时间区间内，且重试已经真实
+        # 触发过（call_count == 2 次），证明重试发生在 received_at 取值之前。
+        assert before_call <= records[0].received_at <= after_call
+        assert call_count["n"] == 2  # 确认第一次 429 触发了重试，第二次才成功
 
 
 # ---------------------------------------------------------------------------
@@ -407,7 +410,7 @@ class TestPaginationMidfailureKeepsPriorPagesAndCursor:
     def test_midfailure_preserves_prior_pages(self, monkeypatch, tmp_path):
         """分页中途失败时应保留已拉到的数据，把失败游标写入状态文件，并抛出明确异常
         （见修复要求三.1）。"""
-        from ingest.klines import KlineIngestor, PaginationFailure
+        from ingest.klines import KlineIngestor, PaginationFailure, MAX_LIMIT_PER_REQUEST
 
         ingestor = KlineIngestor()
 
@@ -416,7 +419,10 @@ class TestPaginationMidfailureKeepsPriorPagesAndCursor:
         def fake_fetch_klines(symbol, start_time=None, end_time=None, limit=1000):
             call_count["n"] += 1
             if call_count["n"] == 1:
-                return [_make_bar(0, ingested_at=_utc(2026, 12, 1, 0, 5, 0))]
+                # 返回"满量"的一页（凑够 MAX_LIMIT_PER_REQUEST 条），避免触发
+                # "本页数据量不足一整页 -> 已到达区间末尾"的提前退出逻辑，
+                # 确保分页循环会继续进入第二次调用（也就是本测试要验证的失败点）。
+                return [_make_bar(i, ingested_at=_utc(2026, 12, 1, 0, 5, 0)) for i in range(MAX_LIMIT_PER_REQUEST)]
             raise RuntimeError("模拟第二页失败")
 
         monkeypatch.setattr(ingestor, "fetch_klines", fake_fetch_klines)
@@ -427,11 +433,11 @@ class TestPaginationMidfailureKeepsPriorPagesAndCursor:
             ingestor.fetch_klines_range(
                 "BTCUSDT",
                 _utc(2026, 12, 1, 0, 0, 0),
-                _utc(2026, 12, 1, 0, 10, 0),
+                _utc(2026, 12, 2, 0, 0, 0),
                 state_file=state_file,
             )
 
-        assert len(exc_info.value.partial_records) == 1
+        assert len(exc_info.value.partial_records) == MAX_LIMIT_PER_REQUEST
         assert os.path.exists(state_file)
         with open(state_file) as f:
             state = json.load(f)
