@@ -181,11 +181,23 @@ def run_live_ingest_once(
     """--loop 模式单轮执行：从 start_time 开始拉取到当前时刻，走完整质量流水线。
 
     返回 (结果字典, 本轮分类结果)。三类结果对应三.1 的错误处理分类：
-    - 暂时性网络错误（PaginationFailure 背后是重试耗尽的网络问题）：
-      不向上抛异常，返回已成功拉到的部分数据，分类为 "network_error"，
-      由调用方（run_loop）决定是否累计到连续失败计数。
-    - 418（IpBannedError）：直接向上抛出，由 run_loop 捕获并立即退出。
-    - 其他未分类异常：向上抛出，由 run_loop 归类为 "program_error"。
+    - 暂时性网络错误（PaginationFailure.original_error 是
+      BinancePublicAPIError/RateLimitExceeded/InvalidResponseError 等网络类
+      异常，即重试耗尽的超时/连接失败/5xx/429/响应无效）：不向上抛异常，
+      返回已成功拉到的部分数据，分类为 "network_error"，由调用方（run_loop）
+      决定是否累计到连续失败计数。
+    - 418（PaginationFailure.original_error 是 IpBannedError，或者异常本身
+      就是 IpBannedError）：向上抛出 IpBannedError，由 run_loop 捕获并立即退出。
+    - 其他异常（PaginationFailure.original_error 是未分类的异常，如代码
+      逻辑错误）：向上抛出，由 run_loop 归类为 "program_error"。
+
+    关键点：fetch_klines_range() 内部对分页失败统一包装成
+    PaginationFailure（见 src/ingest/klines.py），不管根因是 418、普通网络
+    错误还是未分类异常，都会先变成 PaginationFailure——所以本函数必须解包
+    exc.original_error 按真实根因分流，不能只看 PaginationFailure 这个外层
+    类型就统一当"网络错误"处理（这是本次修复前的一个真实 bug：418 被分页
+    包装后，本来该走"立即退出"的路径，结果被误判成了"暂时性网络错误，
+    跳过本轮继续"）。
     """
     ingestor = KlineIngestor()
     end_time = datetime.now(timezone.utc)
@@ -198,12 +210,33 @@ def run_live_ingest_once(
     try:
         records = ingestor.fetch_klines_range(symbol, start_time, end_time, page_writer=_page_writer)
     except IpBannedError:
+        # fetch_klines_range 如果有一天改成不再统一包装、直接让 418 冒泡，
+        # 这里兜底处理，保证行为一致。
         raise
     except PaginationFailure as exc:
-        # 分页失败的根因是 BinancePublicClient 重试耗尽后抛出的网络类异常
-        # （BinancePublicAPIError 及其子类，但不含 IpBannedError——那个在
-        # 上面单独捕获并直接重新抛出）。这属于"暂时性网络错误"，本轮跳过，
-        # 已成功拉到的部分数据仍然保留使用。
+        # 必须按 original_error 的真实类型分流，不能把 PaginationFailure
+        # 这个外层包装类型直接当成"网络错误"。
+        if isinstance(exc.original_error, IpBannedError):
+            logger.error(
+                "本轮分页拉取在 %s 处失败，根因是 418（IP 被封），立即向上抛出：%s",
+                exc.failed_cursor.isoformat(), exc.original_error,
+            )
+            raise exc.original_error
+
+        if not isinstance(exc.original_error, BinancePublicAPIError):
+            # original_error 不是已知的网络类异常（BinancePublicAPIError 及其
+            # 子类，IpBannedError 已经在上面单独处理），视为未分类的程序错误，
+            # 向上抛出让 run_loop 归类为 program_error，而不是误判成网络错误。
+            logger.error(
+                "本轮分页拉取在 %s 处失败，根因不是已知的网络类异常，"
+                "视为程序错误向上抛出：%s",
+                exc.failed_cursor.isoformat(), exc.original_error,
+            )
+            raise exc.original_error
+
+        # 根因确认是网络类异常（BinancePublicAPIError 及其子类，排除
+        # IpBannedError），按暂时性网络错误处理：本轮跳过，已成功拉到的
+        # 部分数据仍然保留使用，不向上抛异常。
         logger.warning(
             "本轮分页拉取在 %s 处失败（暂时性网络错误），已保留 %d 条之前成功的记录，"
             "本轮跳过剩余部分，下一轮会从断点自动续传：%s",
