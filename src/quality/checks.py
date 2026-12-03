@@ -447,28 +447,45 @@ def apply_quality_flags(
 ) -> list[CryptoOhlcv1m]:
     """根据质量检查结果，把存在问题的记录的 quality_flag 更新为对应标记。
 
-    标记优先级（高到低）：duplicate_resolved > revised > suspect_outlier
-    （extreme_move/volume_outlier）> 原值。out_of_order 不改变 quality_flag
-    （按二节约定，这类问题不打标到单条记录，只在摘要里计数），这里显式
-    补全了 out_of_order 的处理路径（即"确认不打标"），避免这类问题被
-    漏判成"未处理"。
+    标记优先级（高到低，本次修复调整）：revised > duplicate_resolved >
+    suspect_outlier（extreme_move/volume_outlier）> 原值。数值被修订
+    （revised）现在排在重复去重（duplicate_resolved）之前——理由：一条记录
+    "数值发生了变化"比它"曾经是重复记录"更需要下游注意，前者意味着这份
+    数据的可信度本身存疑，后者只是存储层正常的去重结果。
+
+    用显式的优先级数值比较（而不是依赖 summary.issues 列表的遍历顺序）来
+    实现，确保无论 duplicate/revised 两类 issue 在列表里谁先谁后，最终结果
+    都一致——这是本次修复前的一个隐藏风险点：旧实现用"只在当前标记不是
+    duplicate_resolved 时才覆盖"的写法，结果依赖于遍历顺序是否恰好先处理
+    了 duplicate。
+
+    out_of_order 不改变 quality_flag（按二节约定，这类问题不打标到单条
+    记录，只在摘要里计数），这里显式补全了 out_of_order 的处理路径（即
+    "确认不打标"），避免这类问题被漏判成"未处理"。
     """
+    # 优先级数值越大越优先；用这个映射做统一比较，避免顺序依赖。
+    _PRIORITY = {
+        QualityFlag.REVISED: 3,
+        QualityFlag.DUPLICATE_RESOLVED: 2,
+        QualityFlag.SUSPECT_OUTLIER: 1,
+    }
+
     flagged_event_times: dict[datetime, QualityFlag] = {}
+
+    def _maybe_upgrade(event_time: datetime, candidate_flag: QualityFlag) -> None:
+        current = flagged_event_times.get(event_time)
+        if current is None or _PRIORITY[candidate_flag] > _PRIORITY[current]:
+            flagged_event_times[event_time] = candidate_flag
 
     for issue in summary.issues:
         if issue.event_time is None:
             continue
         if issue.issue_type == "duplicate":
-            flagged_event_times[issue.event_time] = QualityFlag.DUPLICATE_RESOLVED
+            _maybe_upgrade(issue.event_time, QualityFlag.DUPLICATE_RESOLVED)
         elif issue.issue_type == "revised":
-            if flagged_event_times.get(issue.event_time) != QualityFlag.DUPLICATE_RESOLVED:
-                flagged_event_times[issue.event_time] = QualityFlag.REVISED
+            _maybe_upgrade(issue.event_time, QualityFlag.REVISED)
         elif issue.issue_type in ("extreme_move", "volume_outlier"):
-            if flagged_event_times.get(issue.event_time) not in (
-                QualityFlag.DUPLICATE_RESOLVED,
-                QualityFlag.REVISED,
-            ):
-                flagged_event_times[issue.event_time] = QualityFlag.SUSPECT_OUTLIER
+            _maybe_upgrade(issue.event_time, QualityFlag.SUSPECT_OUTLIER)
         elif issue.issue_type == "out_of_order":
             # 显式确认：out_of_order 不改变 quality_flag，只在摘要里计数。
             # 这个分支本身什么都不做，但存在的目的是让"out_of_order 被

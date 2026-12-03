@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import logging
 import random
+import os
 import time
 import urllib.error
 import urllib.parse
@@ -43,6 +44,31 @@ DEFAULT_BASE_URLS = (
     "https://data-api.binance.vision",
     "https://api.binance.com",
 )
+
+# 环境变量名：设置为任意非空值（如 "1" / "true"）时，关闭对 api.binance.com
+# 的回退，只使用 data-api.binance.vision（三.4 要求："24 小时运行只使用
+# data-api.binance.vision，通过配置或环境变量关闭对 api.binance.com 的回退，
+# 默认行为保持不变"——即默认仍然保留回退，只有显式设置这个环境变量才关闭）。
+DISABLE_FALLBACK_ENV_VAR = "TRADINGBOX_DISABLE_BINANCE_FALLBACK"
+
+PRIMARY_BASE_URL = "https://data-api.binance.vision"
+
+
+def resolve_base_urls(disable_fallback: bool | None = None) -> tuple[str, ...]:
+    """根据配置/环境变量解析实际使用的候选域名列表。
+
+    Args:
+        disable_fallback: 显式指定是否关闭回退；为 None 时读取环境变量
+            TRADINGBOX_DISABLE_BINANCE_FALLBACK（非空即视为关闭）。
+
+    Returns:
+        候选域名元组。默认行为保持不变：返回 DEFAULT_BASE_URLS（含回退）。
+    """
+    if disable_fallback is None:
+        disable_fallback = bool(os.environ.get(DISABLE_FALLBACK_ENV_VAR, "").strip())
+    if disable_fallback:
+        return (PRIMARY_BASE_URL,)
+    return DEFAULT_BASE_URLS
 
 USER_AGENT = "tradingbox-ingest/0.0 (public-data-only; no-api-key)"
 
@@ -122,11 +148,16 @@ class BinancePublicClient:
 
     def __init__(
         self,
-        base_urls: tuple[str, ...] = DEFAULT_BASE_URLS,
+        base_urls: tuple[str, ...] | None = None,
         retry_config: RetryConfig | None = None,
         sleep_fn=time.sleep,
         random_fn=random.uniform,
     ):
+        # base_urls 为 None 时，在构造时（而不是模块加载时）才解析环境变量，
+        # 这样 TRADINGBOX_DISABLE_BINANCE_FALLBACK 在运行时设置也能生效，
+        # 不会被"默认参数在函数定义时就固定"这个 Python 常见坑影响。
+        if base_urls is None:
+            base_urls = resolve_base_urls()
         if not base_urls:
             raise ValueError("base_urls 不能为空")
         self._base_urls = base_urls

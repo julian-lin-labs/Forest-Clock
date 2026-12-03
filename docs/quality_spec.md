@@ -35,6 +35,11 @@
 完成：整日分区质量检查之后，调用 `apply_quality_flags()` 把结果写回已物化的 Clean 记录，
 再原子写回 Parquet 文件，而不是只打印摘要。
 
+**打标优先级（本次修复调整）**：当同一条记录同时触发多种可打标问题时，取
+优先级最高的一个（`quality_flag` 为单值枚举，不支持多值叠加）：
+**`revised` > `duplicate_resolved` > `suspect_outlier`**（extreme_move/volume_outlier）。
+revised 排在最前，因为"数值被修订过"比"曾经是重复记录"更需要下游注意。
+
 ### 1.3 不打标（摘要计数）
 
 - **`out_of_order`**（乱序）：排序后处理，不改变任何记录的 `quality_flag`，只在
@@ -48,6 +53,40 @@
 阈值定义在 `configs/quality_thresholds.yaml`，按 symbol 配置，未配置时回退到
 `default` 段，`default` 段也缺失的字段回退到代码内置默认值
 （`src/quality/checks.py` 的 `QualityThresholds` dataclass）。
+
+## 5. --loop 持续运行模式：错误处理与退出码
+
+`run_ingest.py --mode live --loop` 把一轮采集的结果分为三类，分别对应不同的
+处理方式和退出码（退出码常量定义在 `src/run_ingest.py`）：
+
+| 分类 | 触发条件 | 本轮处理 | 退出码 |
+|---|---|---|---|
+| 正常停止 | 收到 SIGTERM/SIGINT/SIGBREAK，或检测到 STOP 文件 | 完成当前轮后退出 | 0 |
+| 暂时性网络错误 | 重试耗尽的超时、连接失败、5xx、429 | 记日志并跳过，下一轮自动从断点续传（不是从头重拉） | 连续达到上限（默认 30 轮，`--max-consecutive-network-failures` 可调）才退出，退出码 2 |
+| IP 被封（418） | Binance 返回 HTTP 418 | 立即退出，不再重试 | 3 |
+| 其他意外异常 | 代码逻辑错误等未分类异常 | 立即退出 | 1 |
+
+每轮心跳日志（心跳文件，见下）记录本轮是否发生网络错误、连续网络错误轮数，
+用于事后统计 24 小时运行期间的网络稳定性。
+
+## 6. 心跳文件与 STOP 文件（一个交易对一个进程）
+
+- **心跳文件**：默认路径 `<data_root>/heartbeat_<SYMBOL>.txt`（按交易对区分，
+  BTCUSDT 和 ETHUSDT 各一个进程时不会互相覆盖）。可用 `--heartbeat-file` 覆盖。
+- **STOP 文件**：默认路径 `<data_root>/STOP`（两个交易对共用同一个 data_root
+  时共用这一个文件——创建这个文件即表示"所有读这个 data_root 的 --loop
+  进程都应该在当前轮结束后退出"）。可用 `--stop-file` 覆盖为每个交易对独立
+  的文件。
+
+同时运行多个交易对的方式见 README「同时运行多个交易对」一节。
+
+## 7. 请求域名配置
+
+默认行为不变：优先使用 `data-api.binance.vision`，不可用时回退到
+`api.binance.com`。设置环境变量 `TRADINGBOX_DISABLE_BINANCE_FALLBACK` 为
+任意非空值（如 `1`），可关闭这个回退，只使用 `data-api.binance.vision`——
+24 小时正式运行应设置这个环境变量，确保全程只访问一个域名，便于审计网络
+访问范围。
 
 | 字段 | 含义 | 默认值 |
 |---|---|---|

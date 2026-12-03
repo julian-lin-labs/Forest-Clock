@@ -56,6 +56,46 @@ pytest
 
 预期结果：全部测试通过（Phase 0 阶段测试仅覆盖骨架与时间泄漏检查逻辑本身，不访问网络、不使用任何 API Key）。
 
+## 同时运行多个交易对（BTCUSDT + ETHUSDT）
+
+每个交易对用独立进程运行 `--loop` 模式，共用同一个 `--data-root` 即可，
+心跳文件会按交易对自动区分，不会互相覆盖：
+
+```bash
+# 分别在两个终端/进程里运行（或用 systemd 模板单元，见下）
+python -m run_ingest --symbol BTCUSDT --mode live --loop --data-root data
+python -m run_ingest --symbol ETHUSDT --mode live --loop --data-root data
+```
+
+- **心跳文件**：默认 `data/heartbeat_BTCUSDT.txt`、`data/heartbeat_ETHUSDT.txt`
+  （按交易对自动区分），可用 `--heartbeat-file` 覆盖为自定义路径。
+- **STOP 文件**：默认 `data/STOP`，两个交易对共用同一个 `--data-root` 时
+  会共用这一个文件——创建这个文件会让两个进程都在当前轮结束后退出。
+  如果需要分别停止某一个交易对，用 `--stop-file` 给每个进程指定独立路径。
+- **24 小时正式运行建议**：设置环境变量
+  `TRADINGBOX_DISABLE_BINANCE_FALLBACK=1`，确保全程只访问
+  `data-api.binance.vision`，不回退到 `api.binance.com`，便于审计网络访问范围
+  （详见 [`docs/quality_spec.md`](docs/quality_spec.md) 第 7 节）。
+
+### 用 systemd 模板单元运行（推荐，Ubuntu 等 Linux 环境）
+
+用模板单元（如 `tradingbox@.service`），实例名即交易对代码：
+
+```ini
+[Service]
+WorkingDirectory=/path/to/tradingbox/src
+Environment=PYTHONPATH=/path/to/tradingbox/src
+Environment=TRADINGBOX_DISABLE_BINANCE_FALLBACK=1
+ExecStart=/path/to/tradingbox/.venv/bin/python -m run_ingest --symbol %i --mode live --loop --data-root /path/to/tradingbox/data
+Restart=on-failure
+RestartSec=30
+RestartPreventExitStatus=3
+```
+
+`RestartPreventExitStatus=3` 对应 418（IP 被封）的专用退出码，触发后不自动
+重启，需要人工确认解封后再手动启动。启动两个实例：
+`systemctl --user start tradingbox@BTCUSDT tradingbox@ETHUSDT`。
+
 ## 合规原则（贯穿全部阶段）
 
 - **不使用任何交易所 API Key**：Phase 0–3 全程只用公开可抓取数据。

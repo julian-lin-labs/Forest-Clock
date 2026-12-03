@@ -9,22 +9,39 @@ TradingBox Phase 1 命令行入口：采集 → 存储 → 质量检查 → 报�
     python -m run_ingest --symbol BTCUSDT --mode backfill \\
         --start 2026-11-01 --end 2026-11-07
 
-    # 持续运行模式（本次修复新增，三.2）：每分钟整分后若干秒执行一次，
-    # 每轮起点为 Clean 中该 symbol 最新 event_time 之后一分钟
+    # 持续运行模式：每分钟整分后若干秒执行一次
     python -m run_ingest --symbol BTCUSDT --mode live --loop
+
+    # 同时运行 BTCUSDT 和 ETHUSDT（一个交易对一个进程，见 README「同时运行多个交易对」节）：
+    python -m run_ingest --symbol BTCUSDT --mode live --loop --data-root data &
+    python -m run_ingest --symbol ETHUSDT --mode live --loop --data-root data &
+    # 心跳文件默认按交易对区分（<data_root>/heartbeat_BTCUSDT.txt、
+    # <data_root>/heartbeat_ETHUSDT.txt），STOP 文件默认两个交易对共用
+    # （<data_root>/STOP，存在即两个进程都会在当前轮结束后退出），
+    # 两者都可以用 --heartbeat-file / --stop-file 覆盖。
 
 该脚本是 Phase 1 验收标准中"连续运行 24 小时无人工干预""重复采集两次结果一致"
 等要求的真实可执行入口，不是伪代码或占位脚本。
 
---loop 模式新增行为（三.2）：
-- 每轮起点不是固定拉最近 1000 根，而是 Clean 中该 symbol 最新 event_time
-  之后一分钟——重启或中断后会自动从断点续传，不会重复拉取已有数据，也不会
-  跳过中断期间产生的数据。
-- 收到 SIGTERM/SIGINT（Windows 下用 signal.signal 处理 SIGINT 和 SIGBREAK，
-  SIGTERM 在 Windows 上行为有限，额外支持"存在 STOP 文件就退出"作为跨平台
-  统一的停止方式）时，完成当前轮后干净退出。
-- 每轮写一行心跳日志并更新心跳文件（最后成功时间），供外部监控读取。
-- 致命错误以非零状态码退出。
+--loop 模式退出码约定（本次修复新增，对应 docs/quality_spec.md 的「--loop 错误
+处理与退出码」一节）：
+    0   正常停止（收到终止信号或 STOP 文件）。
+    1   其他意外异常（程序错误），与下面两种区分开，便于运维快速判断是
+        "代码本身出了问题" 还是 "环境/限频" 问题。
+    2   连续多轮暂时性网络错误达到上限（EXIT_CODE_PERSISTENT_NETWORK_FAILURE）。
+    3   触发 418（IP 被封），立即退出（EXIT_CODE_IP_BANNED）。
+
+三类错误处理：
+- 暂时性网络错误（重试耗尽的超时、连接失败、5xx、429）：本轮记日志并跳过，
+  下一分钟继续——下一轮起点本来就是 Clean 中最新 event_time 之后一分钟，
+  会自动补齐这一轮没拉到的数据。连续失败达到上限
+  （DEFAULT_MAX_CONSECUTIVE_NETWORK_FAILURES，默认 30 轮）才以退出码 2 退出。
+- 418（IP 被封）：以退出码 3 立即退出，日志写清原因和建议等待时间，不再
+  继续尝试（由 BinancePublicClient 的 IpBannedError 触发）。
+- 其他意外异常（程序错误，如代码逻辑 bug）：以退出码 1 退出。
+
+每轮心跳日志记录本轮重试次数和是否发生网络错误，用于事后统计
+（见 _write_heartbeat 的 extra 字段）。
 """
 
 from __future__ import annotations
@@ -38,6 +55,7 @@ import time
 from datetime import datetime, timedelta, timezone
 
 from ingest.backfill import HistoricalBackfiller
+from ingest.binance_client import BinancePublicAPIError, IpBannedError
 from ingest.klines import KlineIngestor, PaginationFailure
 from quality.checks import QualityThresholds, load_quality_thresholds
 from quality.report import print_cli_summary
@@ -48,16 +66,31 @@ logger = logging.getLogger(__name__)
 SUPPORTED_SYMBOLS = ("BTCUSDT", "ETHUSDT")
 DEFAULT_LOOP_INTERVAL_SECONDS = 60
 DEFAULT_LOOP_OFFSET_SECONDS = 5  # 整分钟后延迟几秒再拉取，给交易所一点收盘后的缓冲
-DEFAULT_HEARTBEAT_FILE = "data/heartbeat.txt"
-DEFAULT_STOP_FILE = "data/STOP"
+DEFAULT_STOP_FILE_NAME = "STOP"  # 两个交易对共用，相对 data_root
+DEFAULT_MAX_CONSECUTIVE_NETWORK_FAILURES = 30
 
-
-class _ShutdownRequested(Exception):
-    """收到终止信号时抛出，用于在当前轮结束后干净退出循环。"""
+# 退出码常量（三.1 要求的三分类）。
+EXIT_CODE_OK = 0
+EXIT_CODE_PROGRAM_ERROR = 1
+EXIT_CODE_PERSISTENT_NETWORK_FAILURE = 2
+EXIT_CODE_IP_BANNED = 3
 
 
 def _parse_date(date_str: str) -> datetime:
     return datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+
+
+def default_heartbeat_file(data_root: str, symbol: str) -> str:
+    """心跳文件默认路径：<data_root>/heartbeat_<SYMBOL>.txt（按交易对区分，
+    这样多个交易对各自一个进程时心跳文件不会互相覆盖）。"""
+    return os.path.join(data_root, f"heartbeat_{symbol}.txt")
+
+
+def default_stop_file(data_root: str) -> str:
+    """STOP 文件默认路径：<data_root>/STOP（两个交易对共用同一个 data_root 时
+    会共用这一个文件——存在即表示"所有读这个 data_root 的 --loop 进程都应该
+    在当前轮结束后退出"）。"""
+    return os.path.join(data_root, DEFAULT_STOP_FILE_NAME)
 
 
 def _install_signal_handlers(shutdown_flag: dict) -> None:
@@ -73,13 +106,10 @@ def _install_signal_handlers(shutdown_flag: dict) -> None:
         shutdown_flag["requested"] = True
 
     signal.signal(signal.SIGINT, _handler)
-    # SIGTERM 在所有平台都存在，但 Windows 上的实际触发方式有限
-    # （通常通过 taskkill 等工具间接产生，Python signal 模块仍可注册处理器）。
     try:
         signal.signal(signal.SIGTERM, _handler)
     except (AttributeError, ValueError):
         pass
-    # Windows 特有：Ctrl+Break 对应 SIGBREAK。
     if hasattr(signal, "SIGBREAK"):
         signal.signal(signal.SIGBREAK, _handler)
 
@@ -136,36 +166,70 @@ def run_live_ingest(symbol: str, data_root: str, thresholds: QualityThresholds |
     return 0
 
 
+class _RoundOutcome:
+    """单轮采集的结果分类：成功 / 暂时性网络错误 / 致命错误。"""
+
+    def __init__(self, kind: str, retry_count: int = 0, detail: str = ""):
+        self.kind = kind  # "success" | "network_error" | "ip_banned" | "program_error"
+        self.retry_count = retry_count
+        self.detail = detail
+
+
 def run_live_ingest_once(
     symbol: str, storage: StorageLayer, start_time: datetime, thresholds: QualityThresholds | None
-) -> dict:
-    """--loop 模式单轮执行：从 start_time 开始拉取到当前时刻，走完整质量流水线。"""
+) -> tuple[dict, _RoundOutcome]:
+    """--loop 模式单轮执行：从 start_time 开始拉取到当前时刻，走完整质量流水线。
+
+    返回 (结果字典, 本轮分类结果)。三类结果对应三.1 的错误处理分类：
+    - 暂时性网络错误（PaginationFailure 背后是重试耗尽的网络问题）：
+      不向上抛异常，返回已成功拉到的部分数据，分类为 "network_error"，
+      由调用方（run_loop）决定是否累计到连续失败计数。
+    - 418（IpBannedError）：直接向上抛出，由 run_loop 捕获并立即退出。
+    - 其他未分类异常：向上抛出，由 run_loop 归类为 "program_error"。
+    """
     ingestor = KlineIngestor()
     end_time = datetime.now(timezone.utc)
     if start_time >= end_time:
-        return {"records": 0, "clean_rows": 0, "quarantined_rows": 0}
+        return {"records": 0, "clean_rows": 0, "quarantined_rows": 0}, _RoundOutcome("success")
 
     def _page_writer(page_records):
         storage.write_raw_ohlcv(page_records)
 
     try:
         records = ingestor.fetch_klines_range(symbol, start_time, end_time, page_writer=_page_writer)
+    except IpBannedError:
+        raise
     except PaginationFailure as exc:
-        logger.error(
-            "本轮分页拉取在 %s 处失败，已保留 %d 条之前成功的记录：%s",
+        # 分页失败的根因是 BinancePublicClient 重试耗尽后抛出的网络类异常
+        # （BinancePublicAPIError 及其子类，但不含 IpBannedError——那个在
+        # 上面单独捕获并直接重新抛出）。这属于"暂时性网络错误"，本轮跳过，
+        # 已成功拉到的部分数据仍然保留使用。
+        logger.warning(
+            "本轮分页拉取在 %s 处失败（暂时性网络错误），已保留 %d 条之前成功的记录，"
+            "本轮跳过剩余部分，下一轮会从断点自动续传：%s",
             exc.failed_cursor.isoformat(), len(exc.partial_records), exc,
         )
         records = exc.partial_records
+        if not records:
+            return {"records": 0, "clean_rows": 0, "quarantined_rows": 0}, _RoundOutcome(
+                "network_error", detail=str(exc)
+            )
+        result = ingest_with_quality_pipeline(storage, symbol, records, thresholds)
+        return {
+            "records": len(records),
+            "clean_rows": result["clean_rows"],
+            "quarantined_rows": result["quarantined_rows"],
+        }, _RoundOutcome("network_error", detail=str(exc))
 
     if not records:
-        return {"records": 0, "clean_rows": 0, "quarantined_rows": 0}
+        return {"records": 0, "clean_rows": 0, "quarantined_rows": 0}, _RoundOutcome("success")
 
     result = ingest_with_quality_pipeline(storage, symbol, records, thresholds)
     return {
         "records": len(records),
         "clean_rows": result["clean_rows"],
         "quarantined_rows": result["quarantined_rows"],
-    }
+    }, _RoundOutcome("success")
 
 
 def run_loop(
@@ -174,19 +238,25 @@ def run_loop(
     thresholds: QualityThresholds | None,
     interval_seconds: int = DEFAULT_LOOP_INTERVAL_SECONDS,
     offset_seconds: int = DEFAULT_LOOP_OFFSET_SECONDS,
-    heartbeat_file: str = DEFAULT_HEARTBEAT_FILE,
-    stop_file: str = DEFAULT_STOP_FILE,
+    heartbeat_file: str | None = None,
+    stop_file: str | None = None,
     max_iterations: int | None = None,
+    max_consecutive_network_failures: int = DEFAULT_MAX_CONSECUTIVE_NETWORK_FAILURES,
 ) -> int:
     """持续运行模式：每分钟整分后若干秒执行一次采集，自动从断点续传。
 
     Args:
         max_iterations: 仅用于测试，限制最大循环次数；生产环境留空表示
             无限循环直到收到终止信号或 STOP 文件。
+        max_consecutive_network_failures: 连续暂时性网络错误达到此上限后，
+            以 EXIT_CODE_PERSISTENT_NETWORK_FAILURE 退出（三.1 要求）。
 
     Returns:
-        进程退出码：0 表示正常停止，非零表示遇到致命错误。
+        进程退出码：见模块文档字符串的退出码约定。
     """
+    heartbeat_file = heartbeat_file or default_heartbeat_file(data_root, symbol)
+    stop_file = stop_file or default_stop_file(data_root)
+
     storage = StorageLayer(data_root=data_root)
     cleanup_stale_tmp_files(data_root)
 
@@ -194,45 +264,70 @@ def run_loop(
     _install_signal_handlers(shutdown_flag)
 
     iteration = 0
+    consecutive_network_failures = 0
+
     while True:
         if _should_stop(shutdown_flag, stop_file):
-            logger.info("--loop 模式正常停止。")
-            return 0
+            logger.info("[%s] --loop 模式正常停止。", symbol)
+            return EXIT_CODE_OK
 
         now = datetime.now(timezone.utc)
-        # 对齐到下一个整分钟 + offset_seconds
         next_run = (now.replace(second=0, microsecond=0) + timedelta(minutes=1)) + timedelta(seconds=offset_seconds)
         sleep_seconds = max(0.0, (next_run - now).total_seconds())
         if max_iterations is None:  # 测试模式跳过真实 sleep
             time.sleep(sleep_seconds)
 
         if _should_stop(shutdown_flag, stop_file):
-            logger.info("--loop 模式正常停止（等待期间收到停止信号）。")
-            return 0
+            logger.info("[%s] --loop 模式正常停止（等待期间收到停止信号）。", symbol)
+            return EXIT_CODE_OK
 
         try:
             start_time = compute_loop_start_time(storage, symbol)
-            round_result = run_live_ingest_once(symbol, storage, start_time, thresholds)
+            round_result, outcome = run_live_ingest_once(symbol, storage, start_time, thresholds)
+
+            had_network_error = outcome.kind == "network_error"
+            if had_network_error:
+                consecutive_network_failures += 1
+            else:
+                consecutive_network_failures = 0
+
             _write_heartbeat(
                 heartbeat_file,
                 extra={
                     "symbol": symbol,
                     "records": round_result["records"],
                     "clean_rows": round_result["clean_rows"],
+                    "network_error_this_round": had_network_error,
+                    "consecutive_network_failures": consecutive_network_failures,
                 },
             )
             logger.info(
-                "[%s] 本轮完成：拉取 %d 条，Clean %d 条，隔离 %d 条。",
+                "[%s] 本轮完成：拉取 %d 条，Clean %d 条，隔离 %d 条，本轮网络错误=%s，"
+                "连续网络错误轮数=%d。",
                 symbol, round_result["records"], round_result["clean_rows"],
-                round_result["quarantined_rows"],
+                round_result["quarantined_rows"], had_network_error, consecutive_network_failures,
             )
-        except Exception as exc:  # noqa: BLE001 - 循环内的致命错误应导致非零退出，不是无限重试
-            logger.error("--loop 模式本轮发生致命错误，退出：%s", exc)
-            return 1
+
+            if consecutive_network_failures >= max_consecutive_network_failures:
+                logger.error(
+                    "[%s] 连续 %d 轮发生暂时性网络错误，达到上限 %d，以持续失败退出码退出。",
+                    symbol, consecutive_network_failures, max_consecutive_network_failures,
+                )
+                return EXIT_CODE_PERSISTENT_NETWORK_FAILURE
+
+        except IpBannedError as exc:
+            logger.error(
+                "[%s] 触发 418（IP 被封），立即退出。原因：%s，建议等待秒数：%s",
+                symbol, exc, getattr(exc, "retry_after_seconds", "未知"),
+            )
+            return EXIT_CODE_IP_BANNED
+        except Exception as exc:  # noqa: BLE001 - 其他未分类的意外异常视为程序错误
+            logger.error("[%s] --loop 模式本轮发生未分类的致命错误，退出：%s", symbol, exc)
+            return EXIT_CODE_PROGRAM_ERROR
 
         iteration += 1
         if max_iterations is not None and iteration >= max_iterations:
-            return 0
+            return EXIT_CODE_OK
 
 
 def run_backfill(symbol: str, start: datetime, end: datetime, data_root: str) -> int:
@@ -273,6 +368,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--data-root", default="data", help="数据存储根目录，默认 data/")
     parser.add_argument("--loop", action="store_true", help="持续运行模式（仅 mode=live 时有效）")
     parser.add_argument("--loop-max-iterations", type=int, default=None, help="仅测试用：限制循环次数")
+    parser.add_argument(
+        "--heartbeat-file", default=None,
+        help="心跳文件路径，默认 <data-root>/heartbeat_<SYMBOL>.txt",
+    )
+    parser.add_argument(
+        "--stop-file", default=None,
+        help="STOP 文件路径，默认 <data-root>/STOP（多个交易对共用同一 data-root 时共用此文件）",
+    )
+    parser.add_argument(
+        "--max-consecutive-network-failures", type=int, default=DEFAULT_MAX_CONSECUTIVE_NETWORK_FAILURES,
+        help="连续暂时性网络错误达到此轮数后以持续失败退出码退出",
+    )
 
     args = parser.parse_args(argv)
 
@@ -282,7 +389,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.loop:
             return run_loop(
                 args.symbol, args.data_root, thresholds,
+                heartbeat_file=args.heartbeat_file,
+                stop_file=args.stop_file,
                 max_iterations=args.loop_max_iterations,
+                max_consecutive_network_failures=args.max_consecutive_network_failures,
             )
         return run_live_ingest(args.symbol, args.data_root, thresholds)
 
