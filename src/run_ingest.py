@@ -135,15 +135,24 @@ def _write_heartbeat(heartbeat_file: str, extra: dict | None = None) -> None:
 
 
 def compute_loop_start_time(storage: StorageLayer, symbol: str) -> datetime:
-    """计算 --loop 模式每轮的起点时间：Clean 中该 symbol 最新 event_time 之后一分钟。
+    """计算 --loop 模式每轮的起点时间：Clean 中该 symbol 最新 event_time 对应
+    K 线之后那一根的开盘时间。
 
     若 Clean 层还没有任何数据（首次运行），退回到"最近 24 小时"作为起点，
     避免无限制地从零开始拉取整个历史。
+
+    本次修复：原实现用 `latest_event_time + timedelta(minutes=1)` 作为起点，
+    但 event_time 存的是 K 线的收盘时间（close_time），下一根 K 线的开盘
+    时间应为 `close_time + 1毫秒`，不是 `+1分钟`——用 `+1分钟` 算出的时间点
+    比下一根真实的开盘时间晚了近 60 秒，作为 Binance API 的 startTime
+    传入后会把"下一根"本身排除在外，正是 24 小时运行实测报告中"奇数分钟
+    系统性丢失、约 50%"的根因（详见 src/ingest/klines.py 的
+    fetch_klines_range 文档字符串）。
     """
     latest_event_time = storage.get_latest_clean_event_time(symbol)
     if latest_event_time is None:
         return datetime.now(timezone.utc) - timedelta(hours=24)
-    return latest_event_time + timedelta(minutes=1)
+    return latest_event_time + timedelta(milliseconds=1)
 
 
 def run_live_ingest(symbol: str, data_root: str, thresholds: QualityThresholds | None = None) -> int:
