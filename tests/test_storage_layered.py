@@ -14,7 +14,7 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
-from common.schema import AssetClass, CryptoOhlcv1m, QualityFlag
+from common.schema import AssetClass, CryptoDerivative, CryptoOhlcv1m, DerivativeMetricType, QualityFlag
 from storage.layered_storage import StorageLayer
 
 
@@ -45,6 +45,28 @@ def _make_bar(
         volume=10.0,
         quote_volume=close * 10.0,
         trade_count=5,
+        quality_flag=QualityFlag.OK,
+    )
+
+
+def _make_funding_record(
+    minute_offset: int,
+    value: float = 0.0001,
+    symbol: str = "BTCUSDT",
+) -> CryptoDerivative:
+    base = _utc(2026, 12, 1, 0, 0, 0)
+    event_time = base + timedelta(minutes=minute_offset)
+    return CryptoDerivative(
+        event_time=event_time,
+        exchange_time=event_time,
+        received_at=event_time,
+        available_at=event_time,
+        ingested_at=event_time,
+        asset_class=AssetClass.CRYPTO,
+        symbol=symbol,
+        source="binance_public",
+        metric_type=DerivativeMetricType.FUNDING_RATE,
+        value=value,
         quality_flag=QualityFlag.OK,
     )
 
@@ -123,3 +145,65 @@ class TestQueryWithAsOfFilter:
 
         assert len(result) == 3
         assert all(result["event_time"] <= cutoff.replace(tzinfo=None))
+
+
+class TestQueryRawDerivatives:
+    """query_raw_derivatives：衍生品 Raw 层只读查询（含目录不存在的边界场景）。
+
+    回归背景（2026-12-06）：Phase 2 真实数据验收运行时，BTCUSDT/ETHUSDT 从未
+    采集过衍生品数据（接口本机不可达），query_raw_derivatives 对一个完全不存在
+    的 glob 路径调用 read_parquet() 直接抛 duckdb.IOException，而不是像
+    query_clean_ohlcv_partition 那样优雅返回空结果——这是本次新增的回归测试。
+    """
+
+    def test_missing_directory_returns_empty_result_not_exception(self, tmp_path):
+        """symbol+metric_type 完全没有被采集过时，应返回空结果而不是抛异常。"""
+        storage = StorageLayer(data_root=str(tmp_path))
+
+        relation = storage.query_raw_derivatives("BTCUSDT", "funding_rate")
+        rows = relation.fetchall()
+
+        assert rows == []
+
+    def test_missing_directory_result_has_correct_columns(self, tmp_path):
+        """空结果仍应带有正确的列结构，调用方按列名取值不应 KeyError。"""
+        storage = StorageLayer(data_root=str(tmp_path))
+
+        relation = storage.query_raw_derivatives("ETHUSDT", "funding_rate")
+        columns = [desc[0] for desc in relation.description]
+
+        for expected_col in ("event_time", "available_at", "value"):
+            assert expected_col in columns
+
+    def test_existing_data_queries_correctly(self, tmp_path):
+        """正常写入衍生品数据后，应能查询到且按 event_time 排序。"""
+        storage = StorageLayer(data_root=str(tmp_path))
+        records = [_make_funding_record(i, value=0.0001 * (i + 1)) for i in range(3)]
+
+        storage.write_raw_derivatives(records)
+        result = storage.query_raw_derivatives("BTCUSDT", "funding_rate").fetchdf()
+
+        assert len(result) == 3
+        # 浮点数比较用 pytest.approx，避免 0.0001*3 的 IEEE754 表示
+        # （0.00030000000000000003）导致精确相等断言失败。
+        import pytest
+        assert list(result["value"]) == pytest.approx([0.0001, 0.0002, 0.0003])
+
+    def test_as_of_filter_excludes_future_funding_records(self, tmp_path):
+        """as_of 参数应正确过滤 available_at > as_of 的资金费率记录。"""
+        storage = StorageLayer(data_root=str(tmp_path))
+        records = [_make_funding_record(i) for i in range(5)]
+        storage.write_raw_derivatives(records)
+
+        cutoff = _utc(2026, 12, 1, 0, 2, 0)
+        result = storage.query_raw_derivatives("BTCUSDT", "funding_rate", as_of=cutoff).fetchdf()
+
+        assert len(result) == 3
+        assert all(result["event_time"] <= cutoff.replace(tzinfo=None))
+
+    def test_invalid_metric_type_raises(self, tmp_path):
+        storage = StorageLayer(data_root=str(tmp_path))
+
+        import pytest
+        with pytest.raises(ValueError):
+            storage.query_raw_derivatives("BTCUSDT", "not_a_real_metric")

@@ -430,15 +430,46 @@ class StorageLayer:
         窗口函数按 event_time 取 ingested_at 最新的一条，避免下游（如资金费率计提）
         重复计数同一结算时点。available_at 的 PIT 过滤与 crypto_ohlcv_1m 一致，
         遵循 docs/time_spec.md 的 `available_at <= t` 铁律。
+
+        Returns:
+            一个 DuckDB relation。当该 symbol+metric_type 完全没有被采集过
+            （衍生品目录不存在任何文件）时，返回的 relation 带有正确的列结构
+            （event_time/available_at/value 等），只是 0 行——调用方可以照常
+            用 .fetchall() + .description 取列名，不需要特殊处理空目录场景。
         """
         _require_valid_symbol(symbol)
         if metric_type not in ("funding_rate", "open_interest"):
             raise ValueError(f"metric_type 必须是 funding_rate 或 open_interest，收到：{metric_type!r}")
+        # 衍生品数据可能完全没有被采集过（例如本机衍生品接口不可达，见已知缺口记录）。
+        # read_parquet() 对一个没有任何文件匹配的 glob 会抛 duckdb.IOException，而不是
+        # 返回空结果——这与 Clean 层 OHLCV 查询（query_clean_ohlcv_partition 等）在文件
+        # 不存在时优雅返回空结果的行为不一致。这里显式检测后提前返回空结果，对齐语义。
+        import glob as _glob_module
         raw_glob = os.path.join(
             self._data_root, "raw", "crypto_derivatives", f"symbol={symbol}",
             f"metric_type={metric_type}", "date=*", "part-*.parquet",
         ).replace("\\", "/")
         con = duckdb.connect()
+        if not _glob_module.glob(raw_glob):
+            # 没有任何文件匹配：不能直接 read_parquet()（会抛 IOException），也不能用
+            # "SELECT 1" 这种占位查询（列结构与真实表不符，下游按列名取值会 KeyError）。
+            # 用 CryptoDerivative 的字段定义构造一个空的、列结构正确的结果。
+            empty_columns = (
+                "event_time, exchange_time, received_at, available_at, ingested_at, "
+                "asset_class, symbol, source, metric_type, value, quality_flag"
+            )
+            return con.execute(
+                f"""
+                SELECT {empty_columns}
+                FROM (SELECT NULL::TIMESTAMP AS event_time, NULL::TIMESTAMP AS exchange_time,
+                             NULL::TIMESTAMP AS received_at, NULL::TIMESTAMP AS available_at,
+                             NULL::TIMESTAMP AS ingested_at, NULL::VARCHAR AS asset_class,
+                             NULL::VARCHAR AS symbol, NULL::VARCHAR AS source,
+                             NULL::VARCHAR AS metric_type, NULL::DOUBLE AS value,
+                             NULL::VARCHAR AS quality_flag)
+                WHERE 1=0
+                """
+            )
         dedup_cte = f"""
             WITH ranked AS (
                 SELECT *, ROW_NUMBER() OVER (
