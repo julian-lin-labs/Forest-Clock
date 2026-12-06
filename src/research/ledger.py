@@ -183,9 +183,10 @@ class AdviceLedger:
                 hit_stop = float(exit_price) <= float(stop_loss)
 
                 if gross_pnl <= 0:
-                    attribution = "hit_stop" if hit_stop else "direction_wrong"
-                    if hit_stop:
-                        attribution = "stopped_out"
+                    # 清理冗余赋值（2026-12-06 代码审查发现）：原代码先赋值一个不在
+                    # AttributionReason 合法枚举里的中间字符串 "hit_stop"，再立刻
+                    # 被下面的判断覆盖，从未真正对外暴露，纯属死代码。直接三元表达。
+                    attribution = "stopped_out" if hit_stop else "direction_wrong"
                     notes = f"毛收益为负（{gross_pnl:.4f}），判定为方向或止损触发偏差"
                 elif net_pnl > 0 and hit_target:
                     attribution = "target_hit_net_profit"

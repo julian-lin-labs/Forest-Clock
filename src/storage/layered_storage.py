@@ -404,6 +404,32 @@ class StorageLayer:
         _require_valid_symbol(symbol)
         clean_glob = build_duckdb_glob_path(self._data_root, "crypto_ohlcv_1m", symbol, "clean")
         con = duckdb.connect()
+        # 回归修复（2026-12-06，与 query_raw_derivatives 同一类问题）：当该 symbol
+        # 在 Clean 层完全没有任何分区文件时（例如全新的空 data_root），
+        # read_parquet() 对零匹配的 glob 会抛 duckdb.IOException，而不是像
+        # query_clean_ohlcv_partition 那样优雅返回空结果。这里显式检测后
+        # 提前返回空结果（列结构与真实表一致），调用方可以正常按列名取值。
+        import glob as _glob_module
+        if not _glob_module.glob(clean_glob):
+            empty_columns = (
+                "event_time, exchange_time, received_at, available_at, ingested_at, "
+                "asset_class, symbol, source, open, high, low, close, volume, "
+                "quote_volume, trade_count, quality_flag"
+            )
+            return con.execute(
+                f"""
+                SELECT {empty_columns}
+                FROM (SELECT NULL::TIMESTAMP AS event_time, NULL::TIMESTAMP AS exchange_time,
+                             NULL::TIMESTAMP AS received_at, NULL::TIMESTAMP AS available_at,
+                             NULL::TIMESTAMP AS ingested_at, NULL::VARCHAR AS asset_class,
+                             NULL::VARCHAR AS symbol, NULL::VARCHAR AS source,
+                             NULL::DOUBLE AS open, NULL::DOUBLE AS high, NULL::DOUBLE AS low,
+                             NULL::DOUBLE AS close, NULL::DOUBLE AS volume,
+                             NULL::DOUBLE AS quote_volume, NULL::BIGINT AS trade_count,
+                             NULL::VARCHAR AS quality_flag)
+                WHERE 1=0
+                """
+            )
         if as_of is not None:
             cutoff = to_naive_utc(as_of)
             query = f"""
