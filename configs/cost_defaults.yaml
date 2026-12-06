@@ -1,0 +1,9 @@
+# 摩擦成本默认假设（Phase 2 落地，对应 docs/cost_spec.md §2）
+#
+# cost_spec.md 是这些数值的唯一事实来源（source of truth）。
+# 修改默认假设必须先改 cost_spec.md 再改这个文件，不允许只改这里。
+
+maker_fee_rate: 0.0002    # Binance 现货普通档位 Maker 费率参考值（0.02%）
+taker_fee_rate: 0.0004    # Binance 现货普通档位 Taker 费率参考值（0.04%）
+spread_bps: 1.0           # BTC/ETH 主流交易对流动性较好，默认假设点差极小
+slippage_bps: 2.0         # 保守默认滑点假设，待后续用真实订单簿数据校准

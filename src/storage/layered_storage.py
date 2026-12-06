@@ -416,6 +416,44 @@ class StorageLayer:
             query = f"SELECT * FROM read_parquet('{clean_glob}') ORDER BY event_time"
         return con.execute(query)
 
+    def query_raw_derivatives(
+        self,
+        symbol: str,
+        metric_type: str,
+        as_of: datetime | None = None,
+    ) -> "duckdb.DuckDBPyRelation":
+        """从 Raw 层查询指定 symbol + metric_type 的衍生品数据，可选按 available_at 过滤。
+
+        衍生品目前只落到 Raw 层（未物化 Clean 层，见 materialize_clean_ohlcv 的说明：
+        该方法只处理 crypto_ohlcv_1m，衍生品没有对应的去重/打标物化流程）。Raw 层本身
+        允许同一 (symbol, event_time) 的多次采集重复写入，这里用 DISTINCT ON 风格的
+        窗口函数按 event_time 取 ingested_at 最新的一条，避免下游（如资金费率计提）
+        重复计数同一结算时点。available_at 的 PIT 过滤与 crypto_ohlcv_1m 一致，
+        遵循 docs/time_spec.md 的 `available_at <= t` 铁律。
+        """
+        _require_valid_symbol(symbol)
+        if metric_type not in ("funding_rate", "open_interest"):
+            raise ValueError(f"metric_type 必须是 funding_rate 或 open_interest，收到：{metric_type!r}")
+        raw_glob = os.path.join(
+            self._data_root, "raw", "crypto_derivatives", f"symbol={symbol}",
+            f"metric_type={metric_type}", "date=*", "part-*.parquet",
+        ).replace("\\", "/")
+        con = duckdb.connect()
+        dedup_cte = f"""
+            WITH ranked AS (
+                SELECT *, ROW_NUMBER() OVER (
+                    PARTITION BY event_time ORDER BY ingested_at DESC
+                ) AS rn
+                FROM read_parquet('{raw_glob}')
+            )
+            SELECT * EXCLUDE (rn) FROM ranked WHERE rn = 1
+        """
+        if as_of is not None:
+            cutoff = to_naive_utc(as_of)
+            query = f"SELECT * FROM ({dedup_cte}) WHERE available_at <= ? ORDER BY event_time"
+            return con.execute(query, [cutoff])
+        return con.execute(f"SELECT * FROM ({dedup_cte}) ORDER BY event_time")
+
     def query_clean_ohlcv_partition(
         self, symbol: str, date_str: str
     ) -> "duckdb.DuckDBPyRelation":
