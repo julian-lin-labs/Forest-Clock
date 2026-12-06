@@ -1,0 +1,16 @@
+隔离 1 条非法 OHLC 记录（high/low/价格<=0/成交量为负）。
+写入 1 条非法 OHLC 记录到隔离区：/home/julian/tradingbox/data/smoke_test_tmp/quarantine/crypto_ohlcv_1m/symbol=BTCUSDT/date=2026-12-01/part.parquet
+隔离 1 条非法 OHLC 记录（high/low/价格<=0/成交量为负）。
+写入 1 条非法 OHLC 记录到隔离区：/home/julian/tradingbox/data/smoke_test_tmp/quarantine/crypto_ohlcv_1m/symbol=BTCUSDT/date=2026-12-01/part.parquet
+[PASS] 缺口检出 (missing_gap) 检出 2 个缺口
+[PASS] 重复检出 (duplicate) 检出 1 处重复
+[PASS] 极端跳变检出 (extreme_move) 检出 2 处跳变
+[PASS] 成交量异常检出 (volume_outlier) 检出 1 处异常
+[PASS] 非法 OHLC 已隔离 隔离 1 条
+[PASS] 非法 OHLC 未进入 Clean 层 
+[PASS] duplicate_resolved 的 quality_flag 真实落盘到 Clean 实际值：duplicate_resolved
+[PASS] extreme_move 的 quality_flag 真实落盘到 Clean 实际值：suspect_outlier
+[PASS] 从 Raw 重放得到的 Clean 与原 Clean 核心列逐行一致（含 available_at） original_rows=6, replayed_rows=6
+
+=== 冒烟测试汇总 ===
+9/9 项通过

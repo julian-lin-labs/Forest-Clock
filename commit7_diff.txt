@@ -1,0 +1,239 @@
+diff --git a/src/run_ingest.py b/src/run_ingest.py
+index 908b415..3245071 100644
+--- a/src/run_ingest.py
++++ b/src/run_ingest.py
+@@ -181,11 +181,23 @@ def run_live_ingest_once(
+     """--loop 模式单轮执行：从 start_time 开始拉取到当前时刻，走完整质量流水线。
+ 
+     返回 (结果字典, 本轮分类结果)。三类结果对应三.1 的错误处理分类：
+-    - 暂时性网络错误（PaginationFailure 背后是重试耗尽的网络问题）：
+-      不向上抛异常，返回已成功拉到的部分数据，分类为 "network_error"，
+-      由调用方（run_loop）决定是否累计到连续失败计数。
+-    - 418（IpBannedError）：直接向上抛出，由 run_loop 捕获并立即退出。
+-    - 其他未分类异常：向上抛出，由 run_loop 归类为 "program_error"。
++    - 暂时性网络错误（PaginationFailure.original_error 是
++      BinancePublicAPIError/RateLimitExceeded/InvalidResponseError 等网络类
++      异常，即重试耗尽的超时/连接失败/5xx/429/响应无效）：不向上抛异常，
++      返回已成功拉到的部分数据，分类为 "network_error"，由调用方（run_loop）
++      决定是否累计到连续失败计数。
++    - 418（PaginationFailure.original_error 是 IpBannedError，或者异常本身
++      就是 IpBannedError）：向上抛出 IpBannedError，由 run_loop 捕获并立即退出。
++    - 其他异常（PaginationFailure.original_error 是未分类的异常，如代码
++      逻辑错误）：向上抛出，由 run_loop 归类为 "program_error"。
++
++    关键点：fetch_klines_range() 内部对分页失败统一包装成
++    PaginationFailure（见 src/ingest/klines.py），不管根因是 418、普通网络
++    错误还是未分类异常，都会先变成 PaginationFailure——所以本函数必须解包
++    exc.original_error 按真实根因分流，不能只看 PaginationFailure 这个外层
++    类型就统一当"网络错误"处理（这是本次修复前的一个真实 bug：418 被分页
++    包装后，本来该走"立即退出"的路径，结果被误判成了"暂时性网络错误，
++    跳过本轮继续"）。
+     """
+     ingestor = KlineIngestor()
+     end_time = datetime.now(timezone.utc)
+@@ -198,12 +210,33 @@ def run_live_ingest_once(
+     try:
+         records = ingestor.fetch_klines_range(symbol, start_time, end_time, page_writer=_page_writer)
+     except IpBannedError:
++        # fetch_klines_range 如果有一天改成不再统一包装、直接让 418 冒泡，
++        # 这里兜底处理，保证行为一致。
+         raise
+     except PaginationFailure as exc:
+-        # 分页失败的根因是 BinancePublicClient 重试耗尽后抛出的网络类异常
+-        # （BinancePublicAPIError 及其子类，但不含 IpBannedError——那个在
+-        # 上面单独捕获并直接重新抛出）。这属于"暂时性网络错误"，本轮跳过，
+-        # 已成功拉到的部分数据仍然保留使用。
++        # 必须按 original_error 的真实类型分流，不能把 PaginationFailure
++        # 这个外层包装类型直接当成"网络错误"。
++        if isinstance(exc.original_error, IpBannedError):
++            logger.error(
++                "本轮分页拉取在 %s 处失败，根因是 418（IP 被封），立即向上抛出：%s",
++                exc.failed_cursor.isoformat(), exc.original_error,
++            )
++            raise exc.original_error
++
++        if not isinstance(exc.original_error, BinancePublicAPIError):
++            # original_error 不是已知的网络类异常（BinancePublicAPIError 及其
++            # 子类，IpBannedError 已经在上面单独处理），视为未分类的程序错误，
++            # 向上抛出让 run_loop 归类为 program_error，而不是误判成网络错误。
++            logger.error(
++                "本轮分页拉取在 %s 处失败，根因不是已知的网络类异常，"
++                "视为程序错误向上抛出：%s",
++                exc.failed_cursor.isoformat(), exc.original_error,
++            )
++            raise exc.original_error
++
++        # 根因确认是网络类异常（BinancePublicAPIError 及其子类，排除
++        # IpBannedError），按暂时性网络错误处理：本轮跳过，已成功拉到的
++        # 部分数据仍然保留使用，不向上抛异常。
+         logger.warning(
+             "本轮分页拉取在 %s 处失败（暂时性网络错误），已保留 %d 条之前成功的记录，"
+             "本轮跳过剩余部分，下一轮会从断点自动续传：%s",
+diff --git a/tests/test_phase1_finalize.py b/tests/test_phase1_finalize.py
+index 6b7db0a..d0522b7 100644
+--- a/tests/test_phase1_finalize.py
++++ b/tests/test_phase1_finalize.py
+@@ -25,6 +25,7 @@ from ingest.binance_client import (
+     PRIMARY_BASE_URL,
+     resolve_base_urls,
+ )
++from ingest.klines import KlineIngestor
+ from quality.checks import QualityIssue, QualitySummary, apply_quality_flags
+ from run_ingest import (
+     EXIT_CODE_IP_BANNED,
+@@ -34,6 +35,7 @@ from run_ingest import (
+     default_heartbeat_file,
+     default_stop_file,
+     run_loop,
++    run_live_ingest_once,
+ )
+ from storage.layered_storage import StorageLayer
+ 
+@@ -292,3 +294,147 @@ class TestConfigurableBaseUrls:
+         monkeypatch.setenv(DISABLE_FALLBACK_ENV_VAR, "1")
+         client = BinancePublicClient()
+         assert client._base_urls == (PRIMARY_BASE_URL,)
++
++
++
++# ---------------------------------------------------------------------------
++# 5. run_live_ingest_once 对 PaginationFailure.original_error 的分流
++#    （端到端：用假的 BinancePublicClient 驱动真实的 fetch_klines_range，
++#    不 mock run_live_ingest_once 本身）
++# ---------------------------------------------------------------------------
++
++
++class _FakeClientRaisingAfterFirstPage:
++    """假的 BinancePublicClient 替身：第一次 get() 调用返回一页满量的真实
++    K 线数据，第二次调用抛出指定的异常——用于驱动 KlineIngestor.fetch_klines_range
++    走真实的分页循环，在第二页触发失败，从而产生一个带 original_error 的
++    真实 PaginationFailure（而不是手工构造一个 PaginationFailure 对象）。
++    """
++
++    def __init__(self, error_to_raise: Exception):
++        self._error_to_raise = error_to_raise
++        self.call_count = 0
++
++    def get(self, path, params=None):
++        from ingest.klines import MAX_LIMIT_PER_REQUEST
++
++        self.call_count += 1
++        if self.call_count == 1:
++            # 返回满量一页，确保分页循环会继续请求第二页
++            # （不满一页会被判定为"已到达区间末尾"而提前退出，见
++            # fetch_klines_range 的实现）。
++            base_ms = int(_utc(2026, 12, 1, 0, 0, 0).timestamp() * 1000)
++            rows = []
++            for i in range(MAX_LIMIT_PER_REQUEST):
++                open_ms = base_ms + i * 60_000
++                close_ms = open_ms + 59_999
++                rows.append([open_ms, "100", "101", "99", "100", "10", close_ms, "1000", 5, "0", "0", "0"])
++            return rows
++        raise self._error_to_raise
++
++
++class TestRunLiveIngestOnceErrorFlow:
++    """端到端验证：假客户端抛出的真实异常类型，经过 fetch_klines_range 包装成
++    PaginationFailure 后，run_live_ingest_once 必须按 original_error 的真实
++    类型分流，而不是把 PaginationFailure 这个外层类型一律当网络错误。"""
++
++    def test_network_error_classified_as_network_error(self, tmp_path, monkeypatch):
++        """根因是网络类异常（BinancePublicAPIError 子类，非418）时，应分类为
++        network_error，不向上抛异常，已成功的部分数据正常使用。"""
++        from ingest.binance_client import BinancePublicAPIError
++        import run_ingest as ri
++
++        fake_client = _FakeClientRaisingAfterFirstPage(
++            BinancePublicAPIError("模拟网络错误（重试耗尽）")
++        )
++
++        def fake_kline_ingestor_init(self, client=None):
++            self._client = fake_client
++
++        monkeypatch.setattr(KlineIngestor, "__init__", fake_kline_ingestor_init)
++
++        storage = StorageLayer(data_root=str(tmp_path))
++        start_time = _utc(2026, 12, 1, 0, 0, 0)
++        result, outcome = ri.run_live_ingest_once("BTCUSDT", storage, start_time, None)
++
++        assert outcome.kind == "network_error"
++        # 第一页（1000条）成功拉到的数据应被保留使用
++        assert result["records"] == 1000
++
++    def test_ip_banned_reraised_end_to_end(self, tmp_path, monkeypatch):
++        """端到端：根因是 418 时，run_live_ingest_once 应向上抛出 IpBannedError。"""
++        import run_ingest as ri
++
++        fake_client = _FakeClientRaisingAfterFirstPage(
++            IpBannedError("模拟 418", retry_after_seconds=600)
++        )
++
++        def fake_kline_ingestor_init(self, client=None):
++            self._client = fake_client
++
++        monkeypatch.setattr(KlineIngestor, "__init__", fake_kline_ingestor_init)
++
++        storage = StorageLayer(data_root=str(tmp_path))
++        start_time = _utc(2026, 12, 1, 0, 0, 0)
++
++        with pytest.raises(IpBannedError):
++            ri.run_live_ingest_once("BTCUSDT", storage, start_time, None)
++
++    def test_unclassified_error_reraised_as_program_error_end_to_end(self, tmp_path, monkeypatch):
++        """端到端：根因是未分类异常（非 BinancePublicAPIError 家族）时，应原样
++        向上抛出，让 run_loop 归类为 program_error，而不是误判成网络错误。"""
++        import run_ingest as ri
++
++        fake_client = _FakeClientRaisingAfterFirstPage(
++            ValueError("模拟代码逻辑错误，不是网络问题")
++        )
++
++        def fake_kline_ingestor_init(self, client=None):
++            self._client = fake_client
++
++        monkeypatch.setattr(KlineIngestor, "__init__", fake_kline_ingestor_init)
++
++        storage = StorageLayer(data_root=str(tmp_path))
++        start_time = _utc(2026, 12, 1, 0, 0, 0)
++
++        with pytest.raises(ValueError):
++            ri.run_live_ingest_once("BTCUSDT", storage, start_time, None)
++
++    def test_full_loop_ip_banned_exits_with_code_3_end_to_end(self, tmp_path, monkeypatch):
++        """完整 run_loop 端到端：假客户端抛 418，整条链路（不 mock
++        run_live_ingest_once）应以 EXIT_CODE_IP_BANNED 退出。"""
++        from run_ingest import EXIT_CODE_IP_BANNED
++
++        fake_client = _FakeClientRaisingAfterFirstPage(
++            IpBannedError("模拟 418", retry_after_seconds=600)
++        )
++
++        def fake_kline_ingestor_init(self, client=None):
++            self._client = fake_client
++
++        monkeypatch.setattr(KlineIngestor, "__init__", fake_kline_ingestor_init)
++
++        exit_code = run_loop("BTCUSDT", str(tmp_path), None, max_iterations=5)
++        assert exit_code == EXIT_CODE_IP_BANNED
++
++    def test_full_loop_network_error_continues_end_to_end(self, tmp_path, monkeypatch):
++        """完整 run_loop 端到端：假客户端持续抛网络错误（不是418），应累计
++        连续失败计数，未达上限时不退出（EXIT_CODE_OK，因为 max_iterations
++        限制了循环次数，不是真的"正常停止"但验证的是"没有因为网络错误立即退出"）。"""
++        from ingest.binance_client import BinancePublicAPIError
++
++        fake_client = _FakeClientRaisingAfterFirstPage(
++            BinancePublicAPIError("模拟网络错误（重试耗尽）")
++        )
++
++        def fake_kline_ingestor_init(self, client=None):
++            self._client = fake_client
++
++        monkeypatch.setattr(KlineIngestor, "__init__", fake_kline_ingestor_init)
++
++        exit_code = run_loop(
++            "BTCUSDT", str(tmp_path), None,
++            max_iterations=3,
++            max_consecutive_network_failures=10,
++        )
++        assert exit_code == EXIT_CODE_OK

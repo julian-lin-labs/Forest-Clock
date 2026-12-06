@@ -1,0 +1,49 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-8.3.3, pluggy-1.7.0 -- /home/julian/tradingbox/.venv/bin/python
+cachedir: .pytest_cache
+rootdir: /home/julian/tradingbox
+configfile: pyproject.toml
+plugins: cov-5.0.0
+collecting ... collected 39 items
+
+tests/test_binance_client.py::test_successful_request_returns_parsed_json PASSED [  2%]
+tests/test_binance_client.py::test_rate_limit_triggers_retry_then_succeeds PASSED [  5%]
+tests/test_binance_client.py::test_exhausts_retries_raises PASSED        [  7%]
+tests/test_binance_client.py::test_falls_back_to_second_base_url_on_total_failure PASSED [ 10%]
+tests/test_ingest_integration.py::TestRealKlineFetch::test_fetch_recent_btcusdt_klines PASSED [ 12%]
+tests/test_ingest_integration.py::TestRealKlineFetch::test_fetch_recent_ethusdt_klines PASSED [ 15%]
+tests/test_ingest_klines.py::TestParseKlineRow::test_parses_all_fields_correctly PASSED [ 17%]
+tests/test_ingest_klines.py::TestParseKlineRow::test_event_time_uses_close_time PASSED [ 20%]
+tests/test_ingest_klines.py::TestParseKlineRow::test_available_at_is_max_of_event_time_and_received_at PASSED [ 23%]
+tests/test_ingest_klines.py::TestParseKlineRow::test_insufficient_fields_raises PASSED [ 25%]
+tests/test_quality_checks.py::TestCheckMissingBars::test_detects_gap PASSED [ 28%]
+tests/test_quality_checks.py::TestCheckMissingBars::test_no_gap_when_continuous PASSED [ 30%]
+tests/test_quality_checks.py::TestCheckDuplicates::test_detects_duplicate_event_time PASSED [ 33%]
+tests/test_quality_checks.py::TestCheckDuplicates::test_no_duplicates PASSED [ 35%]
+tests/test_quality_checks.py::TestCheckOutOfOrder::test_detects_out_of_order PASSED [ 38%]
+tests/test_quality_checks.py::TestCheckOutOfOrder::test_sorted_input_has_no_issue PASSED [ 41%]
+tests/test_quality_checks.py::TestCheckExtremeMoves::test_detects_extreme_jump PASSED [ 43%]
+tests/test_quality_checks.py::TestCheckExtremeMoves::test_normal_move_not_flagged PASSED [ 46%]
+tests/test_quality_checks.py::TestCheckVolumeOutliers::test_detects_volume_spike PASSED [ 48%]
+tests/test_quality_checks.py::TestRunQualityChecksIntegration::test_combined_gap_and_duplicate_detection PASSED [ 51%]
+tests/test_quality_checks.py::TestRunQualityChecksIntegration::test_clean_data_produces_no_issues PASSED [ 53%]
+tests/test_quality_checks.py::TestApplyQualityFlags::test_duplicate_records_get_flagged PASSED [ 56%]
+tests/test_quality_checks.py::TestApplyQualityFlags::test_clean_records_keep_original_flag PASSED [ 58%]
+tests/test_storage_layered.py::TestRawWriteAndCleanMaterialize::test_single_write_materializes_correctly PASSED [ 61%]
+tests/test_storage_layered.py::TestRawWriteAndCleanMaterialize::test_idempotent_duplicate_ingestion PASSED [ 64%]
+tests/test_storage_layered.py::TestRawWriteAndCleanMaterialize::test_replay_from_raw_matches_original_clean PASSED [ 66%]
+tests/test_storage_layered.py::TestRawWriteAndCleanMaterialize::test_duplicate_event_time_keeps_latest_ingested PASSED [ 69%]
+tests/test_storage_layered.py::TestQueryWithAsOfFilter::test_as_of_filter_excludes_future_available_at PASSED [ 71%]
+tests/test_time_leakage.py::TestFilterAvailableAsOf::test_excludes_future_records PASSED [ 74%]
+tests/test_time_leakage.py::TestFilterAvailableAsOf::test_boundary_equal_is_included PASSED [ 76%]
+tests/test_time_leakage.py::TestFilterAvailableAsOf::test_preserves_input_order PASSED [ 79%]
+tests/test_time_leakage.py::TestFilterAvailableAsOf::test_empty_input_returns_empty PASSED [ 82%]
+tests/test_time_leakage.py::TestFilterAvailableAsOf::test_dict_records_via_custom_getter PASSED [ 84%]
+tests/test_time_leakage.py::TestFilterAvailableAsOf::test_naive_cutoff_raises PASSED [ 87%]
+tests/test_time_leakage.py::TestFilterAvailableAsOf::test_naive_record_available_at_raises PASSED [ 89%]
+tests/test_time_leakage.py::TestAssertNoLookahead::test_passes_when_no_violation PASSED [ 92%]
+tests/test_time_leakage.py::TestAssertNoLookahead::test_raises_on_violation PASSED [ 94%]
+tests/test_time_leakage.py::TestEnsureUtc::test_converts_non_utc_timezone_to_utc PASSED [ 97%]
+tests/test_time_leakage.py::TestEnsureUtc::test_naive_datetime_raises PASSED [100%]
+
+============================== 39 passed in 2.64s ==============================
