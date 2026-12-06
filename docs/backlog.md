@@ -25,3 +25,8 @@
 - 执行/风控层：NautilusTrader (LGPL)、Freqtrade (GPL，源码发现真实 TODO 未完成校验和强平价 bug)、Hummingbot (Apache-2.0，风控仅到单仓位颗粒度) 均不适合直接复用其风控/熔断模块。
 
 **决定：当前 V1.0 阶段不引入任何上述外部库（CCXT、QuantStats 等），不提前开发后续阶段模块。核心数据管道、统计验证、执行引擎与风险熔断继续自主实现。** 完整报告见会话工作区 TradingBox_GitHub开源项目复用评估报告.md。
+
+## 已知存量问题（非本次修复引入）
+
+test_loop_cursor_gap_fix.py::TestLoopCursorNoOddMinuteGaps::test_continuous_loop_rounds_collect_every_minute
+在 2026-12-06 验收 commit 9 时发现持续失败（duckdb.IOException，Clean 层读不到 parquet）。已用独立 worktree 核实：该失败在 HEAD（未应用任何本次改动）上同样存在，commit 8 时代（2026-12-05）同套件是 79 passed 全绿，推测为日期或环境敏感的存量问题，与游标偏移修复、配置路径修复均无关。需要后续单独排查，不要和其他修复混在一起处理。
