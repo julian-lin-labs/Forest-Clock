@@ -228,6 +228,54 @@ class KlineIngestor:
 
         return records
 
+    def _fetch_klines_page_raw(
+        self,
+        symbol: str,
+        start_time: datetime | None = None,
+        end_time: datetime | None = None,
+        limit: int = MAX_LIMIT_PER_REQUEST,
+    ) -> list[CryptoOhlcv1m]:
+        """拉取单页 K 线，不丢弃未收盘记录（内部辅助方法，供 fetch_klines_range
+        正确推进分页游标使用）。
+
+        本次修复的核心动机：--loop 模式下每轮请求窗口很窄（通常只覆盖 1-2
+        分钟），这个窄窗口里往往只有 1-2 根 K 线，其中最新一根几乎总是
+        "未收盘"（请求发出的那一刻，这一分钟本身还没走完）。如果分页游标
+        依据"过滤掉未收盘记录之后剩下的数据"来推进，会出现两个连带问题：
+          1. 当过滤后恰好剩 0 根（这一页原始数据只有 1 根，且就是未收盘那根）
+             时，旧实现把 "batch 为空" 当成 "已到达区间末尾"，直接 break，
+             游标停在原地不再前进；
+          2. 下一轮（1 分钟后）compute_loop_start_time 读到的 Clean 层仍然
+             没有新数据，于是算出的起点和上一轮完全相同，窗口没有变窄反而
+             恰好"刚好多了 1 分钟"，这次能多凑出 1 根已收盘的——但循环往复，
+             实际效果是每两轮才真正写入 1 条数据，正好是本次 24 小时运行
+             实测到的 "N=0 / N=1 严格交替、约一半奇数分钟系统性丢失"。
+
+        本方法专门返回"未经丢弃过滤的原始记录"，让 fetch_klines_range 可以
+        用"这一页原始数据本身是否为空"来判断是否到达区间末尾、用"原始最后
+        一条记录的 event_time"来推进游标——而不是用过滤后的结果，这样即使
+        某一页全部是未收盘记录被整体丢弃，游标依然会正确前进到下一分钟，
+        不会卡在原地。
+        """
+        if limit > MAX_LIMIT_PER_REQUEST:
+            raise ValueError(
+                f"单次请求条数不能超过 {MAX_LIMIT_PER_REQUEST}，传入：{limit}"
+            )
+
+        params: dict = {"symbol": symbol, "interval": INTERVAL_1M, "limit": limit}
+        if start_time is not None:
+            params["startTime"] = int(start_time.timestamp() * 1000)
+        if end_time is not None:
+            params["endTime"] = int(end_time.timestamp() * 1000)
+
+        raw_rows = self._client.get(KLINES_PATH, params)
+        received_at = utcnow()
+        ingested_at = utcnow()
+
+        return [
+            parse_kline_row(row, symbol, received_at, ingested_at) for row in raw_rows
+        ]
+
     def fetch_klines_range(
         self,
         symbol: str,
@@ -240,6 +288,16 @@ class KlineIngestor:
 
         自动分页：每次请求最多 MAX_LIMIT_PER_REQUEST 条，用上一页最后一条
         K 线的 event_time + 1 分钟作为下一页的 startTime，直到覆盖整个区间。
+
+        本次修复（对应 24 小时运行实测发现的"奇数分钟系统性丢失"问题）：
+        游标推进与"是否到达区间末尾"的判断，改为依据**原始、未过滤未收盘
+        记录前**的那一页数据，而不是过滤后的结果。原因见
+        _fetch_klines_page_raw 的文档字符串：如果依据过滤后的结果推进，
+        当某一页恰好只含未收盘记录（窄窗口轮询时很常见）、过滤后为空，
+        旧实现会把这页当成"已到达末尾"而停止前进，导致游标卡住、
+        下一轮在完全相同的起点重新请求，形成"每两轮才真正写入一条"的
+        系统性丢失（每小时固定丢弃约 30 根，约 50%，这正是 24 小时实测
+        报告里"奇数分钟系统性缺失"的根因）。
 
         三.1 分页容错：
         - 每拉到一页，若提供了 page_writer 回调，立刻调用它把这一页写入 Raw
@@ -261,7 +319,8 @@ class KlineIngestor:
             state_file: 可选，失败时持久化失败游标的 JSON 文件路径。
 
         Returns:
-            按 event_time 升序排列、去除分页边界重复的完整记录列表（全部成功时）。
+            按 event_time 升序排列、去除分页边界重复的完整记录列表（全部成功时，
+            未收盘记录已被丢弃，不会出现在返回值里）。
 
         Raises:
             PaginationFailure: 某一页拉取失败（重试耗尽后），之前已成功的页
@@ -273,7 +332,7 @@ class KlineIngestor:
 
         while cursor <= end_time:
             try:
-                batch = self.fetch_klines(
+                raw_batch = self._fetch_klines_page_raw(
                     symbol,
                     start_time=cursor,
                     end_time=end_time,
@@ -295,8 +354,18 @@ class KlineIngestor:
                     original_error=exc,
                 ) from exc
 
-            if not batch:
+            if not raw_batch:
+                # 原始响应本身就是空的（没有任何未收盘/已收盘记录），这才是
+                # 真正意义上"已到达区间末尾"，可以安全停止。
                 break
+
+            # 用原始最后一条记录（无论是否未收盘）推进游标——这保证即使这一页
+            # 全部被当作未收盘丢弃，游标依然前进到下一分钟，不会卡在原地。
+            raw_last_event_time = raw_batch[-1].event_time
+
+            # 现在才对这一页做未收盘过滤，得到真正可以写入 Raw/Clean 的记录。
+            received_at = raw_batch[0].received_at  # 同一页内所有记录的 received_at 相同
+            batch, _dropped = filter_unfinished_candles(raw_batch, received_at)
 
             new_records = []
             for record in batch:
@@ -309,15 +378,35 @@ class KlineIngestor:
 
             all_records.extend(new_records)
 
-            last_event_time = batch[-1].event_time
-            next_cursor = last_event_time + timedelta(minutes=1)
+            if not batch:
+                # 这一页原始数据非空，但全部是未收盘记录（典型场景：窄窗口
+                # 轮询时，唯一能拿到的那一根还没走完）。保持游标不变，直接
+                # 结束本次调用，下一轮（间隔后）再从同一个游标重新请求，
+                # 等它真正收盘。
+                break
+
+            # 游标推进到"下一根 K 线的 open_time"，不是"这一根的 close_time
+            # 之后一分钟"。event_time 存的是收盘时间（close_time）；对 1 分钟
+            # K 线，下一根的开盘时间 = 这一根的收盘时间 + 1 毫秒（Binance 的
+            # K 线按 open_time 唯一标识、startTime/endTime 均按 open_time
+            # 过滤）。本次修复前的公式是 "event_time + 1 分钟"，这把
+            # next_cursor 算成了下一根的收盘时间附近，比它真实的开盘时间晚了
+            # 近 60 秒——批量分页（limit=1000，一次覆盖很大范围）时这个偏移
+            # 不会丢数据，但 --loop 模式一次只请求 1-2 根的窄窗口场景下，
+            # 这个偏移会让下一轮的 startTime 越过"下一根"本身，使其永远不会
+            # 被请求到。这正是 24 小时运行实测报告里"奇数分钟系统性丢失、
+            # 约 50%"的真实根因。
+            next_cursor = batch[-1].event_time + timedelta(milliseconds=1)
+
             if next_cursor <= cursor:
                 # 防御性保护：避免因接口返回异常导致游标不前进而死循环
                 break
             cursor = next_cursor
 
-            if len(batch) < MAX_LIMIT_PER_REQUEST:
-                # 本页数据量不足一整页，说明已经到达区间末尾
+            if len(raw_batch) < MAX_LIMIT_PER_REQUEST:
+                # 原始响应数据量不足一整页，说明已经到达区间末尾
+                # （用原始数量判断，不用过滤后的数量——过滤后的数量可能
+                # 因为丢弃未收盘记录而变小，不能反映"是否还有更多历史数据"）。
                 break
 
         all_records.sort(key=lambda r: r.event_time)

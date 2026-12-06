@@ -18,7 +18,7 @@ import signal
 import subprocess
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -416,16 +416,29 @@ class TestPaginationMidfailureKeepsPriorPagesAndCursor:
 
         call_count = {"n": 0}
 
-        def fake_fetch_klines(symbol, start_time=None, end_time=None, limit=1000):
+        def fake_fetch_page_raw(symbol, start_time=None, end_time=None, limit=1000):
             call_count["n"] += 1
             if call_count["n"] == 1:
                 # 返回"满量"的一页（凑够 MAX_LIMIT_PER_REQUEST 条），避免触发
                 # "本页数据量不足一整页 -> 已到达区间末尾"的提前退出逻辑，
                 # 确保分页循环会继续进入第二次调用（也就是本测试要验证的失败点）。
-                return [_make_bar(i, ingested_at=_utc(2026, 12, 1, 0, 5, 0)) for i in range(MAX_LIMIT_PER_REQUEST)]
+                # 注意：fetch_klines_range 现在会对这一页做未收盘过滤
+                # （filter_unfinished_candles，依据 received_at），_make_bar
+                # 默认把 received_at 设成和 event_time 相同，会被判定为
+                # "未收盘"而整页丢弃；这里显式传入一个明显更晚的 received_at，
+                # 确保这一页被判定为"已收盘"，测试才能真正走到第二页。
+                # 这一页覆盖 MAX_LIMIT_PER_REQUEST(1000) 根、每根间隔 1 分钟，
+                # 时间跨度约 16.7 小时，received_at 必须晚于最后一根的
+                # event_time，否则后面的记录会被过滤掉，导致数量不足。
+                later_received_at = _utc(2026, 12, 2, 12, 0, 0)
+                return [replace(_make_bar(i, ingested_at=_utc(2026, 12, 1, 0, 5, 0)), received_at=later_received_at) for i in range(MAX_LIMIT_PER_REQUEST)]
             raise RuntimeError("模拟第二页失败")
 
-        monkeypatch.setattr(ingestor, "fetch_klines", fake_fetch_klines)
+        # 本次 bug 修复（commit 8）把 fetch_klines_range 内部改成调用
+        # _fetch_klines_page_raw（取未经未收盘过滤的原始页数据来正确推进
+        # 游标），不再调用 fetch_klines；mock 目标需要同步改成这个新的
+        # 内部方法，否则 mock 不会生效，测试会悄悄落到真实网络请求路径上。
+        monkeypatch.setattr(ingestor, "_fetch_klines_page_raw", fake_fetch_page_raw)
 
         state_file = str(tmp_path / "pagination_state.json")
 
@@ -494,8 +507,12 @@ class TestRetryClassification:
 
 class TestLoopResumesFromLastCleanEventTime:
     def test_loop_mode_starts_from_last_clean_event_time(self, tmp_path, monkeypatch):
-        """--loop 模式每轮起点应为 Clean 中该 symbol 最新 event_time 之后一分钟，
-        不是固定拉最近 1000 根（见修复要求三.2）。"""
+        """--loop 模式每轮起点应为 Clean 中该 symbol 最新 event_time（K 线收盘
+        时间）对应的下一根 K 线开盘时间，不是固定拉最近 1000 根（见修复要求
+        三.2）。下一根开盘时间 = 上一根收盘时间 + 1 毫秒，不是 +1 分钟——
+        用 +1 分钟会把起点算到下一根的收盘时间附近，导致 Binance API 请求时
+        把下一根本身排除在外（24 小时运行实测报告发现的"奇数分钟系统性
+        丢失"根因，见 run_ingest.compute_loop_start_time 的修复说明）。"""
         storage = StorageLayer(data_root=str(tmp_path))
         base = _utc(2026, 12, 1, 0, 0, 0)
         bars = [_make_bar(i, ingested_at=_utc(2026, 12, 1, 0, 5, 0), base=base) for i in range(3)]
@@ -505,7 +522,7 @@ class TestLoopResumesFromLastCleanEventTime:
         from run_ingest import compute_loop_start_time
 
         start_time = compute_loop_start_time(storage, "BTCUSDT")
-        expected = bars[-1].event_time + timedelta(minutes=1)
+        expected = bars[-1].event_time + timedelta(milliseconds=1)
         assert start_time == expected
 
 

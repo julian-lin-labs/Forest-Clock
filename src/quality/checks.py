@@ -42,7 +42,17 @@ logger = logging.getLogger(__name__)
 DEFAULT_EXTREME_MOVE_THRESHOLD = 0.20  # 20%
 DEFAULT_VOLUME_OUTLIER_MULTIPLIER = 10.0
 
-DEFAULT_QUALITY_THRESHOLDS_PATH = "configs/quality_thresholds.yaml"
+# 修复（2026-12-05，04:38 缺口/5 行 quality_flag 差异排查发现）：
+# 该路径曾是相对路径 "configs/quality_thresholds.yaml"，os.path.exists() 直接
+# 按进程当前工作目录解析。24h 实验运行时 WorkingDirectory=code/src，该相对路径
+# 在 src/configs/ 下不存在，导致静默 fallback 到内置默认阈值（10.0x），且没有
+# 任何日志或报错提示——ETHUSDT 实际配置的 12.0x 全程未生效。
+# 现改为基于本模块文件位置解析为绝对路径（相对于仓库根目录 configs/），不再
+# 依赖进程的当前工作目录，无论从哪个目录启动都能定位到同一份配置文件。
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+DEFAULT_QUALITY_THRESHOLDS_PATH = os.path.join(
+    _REPO_ROOT, "configs", "quality_thresholds.yaml"
+)
 
 
 @dataclass
@@ -75,6 +85,14 @@ def load_quality_thresholds(
     返回全默认值（不报错，保证在没有配置文件的环境里也能正常工作）。
     """
     if not os.path.exists(config_path):
+        logger.warning(
+            "质量阈值配置文件未找到（路径=%s），所有 symbol 将使用内置默认阈值 "
+            "(extreme_move_threshold=%.2f, volume_outlier_multiplier=%.1f)。"
+            "若期望加载自定义配置，请检查该路径是否正确。",
+            config_path,
+            DEFAULT_EXTREME_MOVE_THRESHOLD,
+            DEFAULT_VOLUME_OUTLIER_MULTIPLIER,
+        )
         return QualityThresholds()
 
     with open(config_path, encoding="utf-8") as f:
@@ -85,7 +103,7 @@ def load_quality_thresholds(
 
     merged = {**default_section, **symbol_section}
 
-    return QualityThresholds(
+    thresholds = QualityThresholds(
         extreme_move_threshold=merged.get(
             "extreme_move_threshold", DEFAULT_EXTREME_MOVE_THRESHOLD
         ),
@@ -94,6 +112,16 @@ def load_quality_thresholds(
         ),
         expected_interval_minutes=merged.get("expected_interval_minutes", 1),
     )
+    logger.info(
+        "质量阈值配置已加载（路径=%s, symbol=%s）：extreme_move_threshold=%.2f, "
+        "volume_outlier_multiplier=%.1f, expected_interval_minutes=%d",
+        config_path,
+        symbol,
+        thresholds.extreme_move_threshold,
+        thresholds.volume_outlier_multiplier,
+        thresholds.expected_interval_minutes,
+    )
+    return thresholds
 
 
 @dataclass
@@ -447,28 +475,45 @@ def apply_quality_flags(
 ) -> list[CryptoOhlcv1m]:
     """根据质量检查结果，把存在问题的记录的 quality_flag 更新为对应标记。
 
-    标记优先级（高到低）：duplicate_resolved > revised > suspect_outlier
-    （extreme_move/volume_outlier）> 原值。out_of_order 不改变 quality_flag
-    （按二节约定，这类问题不打标到单条记录，只在摘要里计数），这里显式
-    补全了 out_of_order 的处理路径（即"确认不打标"），避免这类问题被
-    漏判成"未处理"。
+    标记优先级（高到低，本次修复调整）：revised > duplicate_resolved >
+    suspect_outlier（extreme_move/volume_outlier）> 原值。数值被修订
+    （revised）现在排在重复去重（duplicate_resolved）之前——理由：一条记录
+    "数值发生了变化"比它"曾经是重复记录"更需要下游注意，前者意味着这份
+    数据的可信度本身存疑，后者只是存储层正常的去重结果。
+
+    用显式的优先级数值比较（而不是依赖 summary.issues 列表的遍历顺序）来
+    实现，确保无论 duplicate/revised 两类 issue 在列表里谁先谁后，最终结果
+    都一致——这是本次修复前的一个隐藏风险点：旧实现用"只在当前标记不是
+    duplicate_resolved 时才覆盖"的写法，结果依赖于遍历顺序是否恰好先处理
+    了 duplicate。
+
+    out_of_order 不改变 quality_flag（按二节约定，这类问题不打标到单条
+    记录，只在摘要里计数），这里显式补全了 out_of_order 的处理路径（即
+    "确认不打标"），避免这类问题被漏判成"未处理"。
     """
+    # 优先级数值越大越优先；用这个映射做统一比较，避免顺序依赖。
+    _PRIORITY = {
+        QualityFlag.REVISED: 3,
+        QualityFlag.DUPLICATE_RESOLVED: 2,
+        QualityFlag.SUSPECT_OUTLIER: 1,
+    }
+
     flagged_event_times: dict[datetime, QualityFlag] = {}
+
+    def _maybe_upgrade(event_time: datetime, candidate_flag: QualityFlag) -> None:
+        current = flagged_event_times.get(event_time)
+        if current is None or _PRIORITY[candidate_flag] > _PRIORITY[current]:
+            flagged_event_times[event_time] = candidate_flag
 
     for issue in summary.issues:
         if issue.event_time is None:
             continue
         if issue.issue_type == "duplicate":
-            flagged_event_times[issue.event_time] = QualityFlag.DUPLICATE_RESOLVED
+            _maybe_upgrade(issue.event_time, QualityFlag.DUPLICATE_RESOLVED)
         elif issue.issue_type == "revised":
-            if flagged_event_times.get(issue.event_time) != QualityFlag.DUPLICATE_RESOLVED:
-                flagged_event_times[issue.event_time] = QualityFlag.REVISED
+            _maybe_upgrade(issue.event_time, QualityFlag.REVISED)
         elif issue.issue_type in ("extreme_move", "volume_outlier"):
-            if flagged_event_times.get(issue.event_time) not in (
-                QualityFlag.DUPLICATE_RESOLVED,
-                QualityFlag.REVISED,
-            ):
-                flagged_event_times[issue.event_time] = QualityFlag.SUSPECT_OUTLIER
+            _maybe_upgrade(issue.event_time, QualityFlag.SUSPECT_OUTLIER)
         elif issue.issue_type == "out_of_order":
             # 显式确认：out_of_order 不改变 quality_flag，只在摘要里计数。
             # 这个分支本身什么都不做，但存在的目的是让"out_of_order 被

@@ -15,3 +15,13 @@
 -->
 
 （暂无记录）
+
+## GitHub 开源项目复用评估（2026-12-05）
+
+调研了 8 个候选开源项目（Cryptofeed、Cryptostore、CCXT、hftbacktest、QuantStats、vectorbt、OpenWick、Microsoft Qlib）及补充项目（NautilusTrader、Freqtrade、Hummingbot、NannyML），结论：
+- 数据采集层：CCXT（MIT）可用，Cryptofeed/Cryptostore 为 AGPL-3.0，许可证风险高，不引入代码。
+- 回测/绩效层：QuantStats（Apache-2.0）可作报表第二意见；vectorbt 开源版带 Commons Clause 商业限制；OpenWick 算法思路可借鉴，JS 生态不可直接复用。
+- ML/研究平台层：Qlib 的 PIT 双时间戳设计思路值得借鉴，但不整体引入（专有二进制格式与 Parquet+DuckDB 架构冲突，且不原生支持加密货币）。
+- 执行/风控层：NautilusTrader (LGPL)、Freqtrade (GPL，源码发现真实 TODO 未完成校验和强平价 bug)、Hummingbot (Apache-2.0，风控仅到单仓位颗粒度) 均不适合直接复用其风控/熔断模块。
+
+**决定：当前 V1.0 阶段不引入任何上述外部库（CCXT、QuantStats 等），不提前开发后续阶段模块。核心数据管道、统计验证、执行引擎与风险熔断继续自主实现。** 完整报告见会话工作区 TradingBox_GitHub开源项目复用评估报告.md。
