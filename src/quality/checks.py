@@ -42,7 +42,17 @@ logger = logging.getLogger(__name__)
 DEFAULT_EXTREME_MOVE_THRESHOLD = 0.20  # 20%
 DEFAULT_VOLUME_OUTLIER_MULTIPLIER = 10.0
 
-DEFAULT_QUALITY_THRESHOLDS_PATH = "configs/quality_thresholds.yaml"
+# 修复（2026-12-05，04:38 缺口/5 行 quality_flag 差异排查发现）：
+# 该路径曾是相对路径 "configs/quality_thresholds.yaml"，os.path.exists() 直接
+# 按进程当前工作目录解析。24h 实验运行时 WorkingDirectory=code/src，该相对路径
+# 在 src/configs/ 下不存在，导致静默 fallback 到内置默认阈值（10.0x），且没有
+# 任何日志或报错提示——ETHUSDT 实际配置的 12.0x 全程未生效。
+# 现改为基于本模块文件位置解析为绝对路径（相对于仓库根目录 configs/），不再
+# 依赖进程的当前工作目录，无论从哪个目录启动都能定位到同一份配置文件。
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+DEFAULT_QUALITY_THRESHOLDS_PATH = os.path.join(
+    _REPO_ROOT, "configs", "quality_thresholds.yaml"
+)
 
 
 @dataclass
@@ -75,6 +85,14 @@ def load_quality_thresholds(
     返回全默认值（不报错，保证在没有配置文件的环境里也能正常工作）。
     """
     if not os.path.exists(config_path):
+        logger.warning(
+            "质量阈值配置文件未找到（路径=%s），所有 symbol 将使用内置默认阈值 "
+            "(extreme_move_threshold=%.2f, volume_outlier_multiplier=%.1f)。"
+            "若期望加载自定义配置，请检查该路径是否正确。",
+            config_path,
+            DEFAULT_EXTREME_MOVE_THRESHOLD,
+            DEFAULT_VOLUME_OUTLIER_MULTIPLIER,
+        )
         return QualityThresholds()
 
     with open(config_path, encoding="utf-8") as f:
@@ -85,7 +103,7 @@ def load_quality_thresholds(
 
     merged = {**default_section, **symbol_section}
 
-    return QualityThresholds(
+    thresholds = QualityThresholds(
         extreme_move_threshold=merged.get(
             "extreme_move_threshold", DEFAULT_EXTREME_MOVE_THRESHOLD
         ),
@@ -94,6 +112,16 @@ def load_quality_thresholds(
         ),
         expected_interval_minutes=merged.get("expected_interval_minutes", 1),
     )
+    logger.info(
+        "质量阈值配置已加载（路径=%s, symbol=%s）：extreme_move_threshold=%.2f, "
+        "volume_outlier_multiplier=%.1f, expected_interval_minutes=%d",
+        config_path,
+        symbol,
+        thresholds.extreme_move_threshold,
+        thresholds.volume_outlier_multiplier,
+        thresholds.expected_interval_minutes,
+    )
+    return thresholds
 
 
 @dataclass
