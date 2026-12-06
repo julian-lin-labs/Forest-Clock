@@ -1,6 +1,9 @@
 """
 Phase 3 验证模块测试：滚动窗口切分、统计检验（二项/t检验/一致性）、
 跨品种对比、滚动验证实验记录生成。
+
+另含一项端到端回归测试（见 TestDataAccessTimezoneRegression）：验证从真实
+DuckDB 查询加载的时间字段带有 UTC 时区，可以安全传入 bars_as_of/PIT 过滤。
 """
 
 from __future__ import annotations
@@ -9,10 +12,12 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from common.schema import AssetClass, CryptoOhlcv1m, QualityFlag
 from research.backtest import Signal
 from research.baselines import buy_and_hold_signal
 from research.costs import CostAssumptions
-from research.data_access import FundingPayment, OhlcvBar
+from research.data_access import FundingPayment, OhlcvBar, bars_as_of, load_ohlcv_bars_for_backtest
+from storage.layered_storage import StorageLayer
 from research.experiment_record import ExperimentContext, write_validation_experiment_record
 from research.stats import (
     binomial_win_rate_test,
@@ -30,6 +35,44 @@ from research.validation import (
 
 def _utc(*args, **kwargs) -> datetime:
     return datetime(*args, tzinfo=timezone.utc, **kwargs)
+
+
+def _make_raw_bar(minute_offset: int, close: float, ingested_at: datetime) -> CryptoOhlcv1m:
+    base = _utc(2026, 12, 2, 0, 0, 0)
+    et = base + timedelta(minutes=minute_offset)
+    return CryptoOhlcv1m(
+        event_time=et, exchange_time=et, received_at=et, available_at=et,
+        ingested_at=ingested_at, asset_class=AssetClass.CRYPTO, symbol="BTCUSDT",
+        source="binance_public", open=close, high=close, low=close, close=close,
+        volume=1.0, quote_volume=close, trade_count=1, quality_flag=QualityFlag.OK,
+    )
+
+
+class TestDataAccessTimezoneRegression:
+    """回归测试：2026-12-06 Phase 3 验收时发现，从真实 DuckDB 查询加载的 K 线
+    时间字段是裸时间（无 tzinfo），传入 bars_as_of 时会被 ensure_utc 拒绝。
+    Phase 2 从未暴露这个问题是因为 run_signal_backtest 本身不做时区校验调用；
+    Phase 3 的 run_rolling_validation 是第一个真正触发 bars_as_of 的调用路径。
+    """
+
+    def test_loaded_bars_have_utc_timezone_and_pass_bars_as_of(self, tmp_path):
+        storage = StorageLayer(data_root=str(tmp_path))
+        raw_bars = [_make_raw_bar(i, 100.0 + i, ingested_at=_utc(2026, 12, 2, 0, 5, 0)) for i in range(5)]
+        storage.write_raw_ohlcv(raw_bars)
+        storage.materialize_clean_ohlcv("BTCUSDT", "2026-12-02")
+
+        as_of_end = _utc(2026, 12, 2, 0, 4, 0)
+        bars = load_ohlcv_bars_for_backtest(storage, "BTCUSDT", as_of_end)
+
+        assert len(bars) == 5
+        for bar in bars:
+            assert bar.event_time.tzinfo is not None, "event_time 必须带时区，否则 bars_as_of 会报 NaiveDatetimeError"
+            assert bar.available_at.tzinfo is not None
+
+        # 端到端验证：不应抛出 NaiveDatetimeError（这正是 Phase 3 验收时的真实崩溃点）。
+        cutoff = as_of_end - timedelta(hours=24)  # 模拟滚动窗口的某个子区间边界
+        visible = bars_as_of(bars, as_of_end)
+        assert len(visible) == 5
 
 
 def _make_bar(minute_offset: int, close: float, open_: float | None = None, base=None) -> OhlcvBar:

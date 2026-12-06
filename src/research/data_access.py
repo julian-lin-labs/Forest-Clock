@@ -16,7 +16,7 @@ Phase 2 研究模块的 PIT 数据读取入口（对应 docs/time_spec.md 的查
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 
 import duckdb
 
@@ -50,10 +50,16 @@ def _relation_to_ohlcv_bars(relation: "duckdb.DuckDBPyRelation") -> list[OhlcvBa
     rows = relation.fetchall()
     columns = [desc[0] for desc in relation.description]
     idx = {name: i for i, name in enumerate(columns)}
+    # 存储层约定（见 common/schema.py 的 to_naive_utc）：DuckDB/Parquet 里存的是
+    # 裸时间（无 tzinfo），但数值语义上始终是 UTC。这里取出后立刻补回
+    # tzinfo=timezone.utc，否则下游任何调用 common/time_utils 的函数（ensure_utc
+    # 等）都会因为"裸时间"而拒绝——Phase 2 从未触发这个问题是因为
+    # run_signal_backtest 本身不调用这些时区校验函数；Phase 3 的
+    # research.validation.bars_as_of 是第一个真正触发校验的调用路径。
     return [
         OhlcvBar(
-            event_time=row[idx["event_time"]],
-            available_at=row[idx["available_at"]],
+            event_time=row[idx["event_time"]].replace(tzinfo=timezone.utc),
+            available_at=row[idx["available_at"]].replace(tzinfo=timezone.utc),
             open=row[idx["open"]],
             high=row[idx["high"]],
             low=row[idx["low"]],
@@ -68,10 +74,11 @@ def _relation_to_funding_payments(relation: "duckdb.DuckDBPyRelation") -> list[F
     rows = relation.fetchall()
     columns = [desc[0] for desc in relation.description]
     idx = {name: i for i, name in enumerate(columns)}
+    # 同 _relation_to_ohlcv_bars：补回 UTC 时区标记。
     return [
         FundingPayment(
-            event_time=row[idx["event_time"]],
-            available_at=row[idx["available_at"]],
+            event_time=row[idx["event_time"]].replace(tzinfo=timezone.utc),
+            available_at=row[idx["available_at"]].replace(tzinfo=timezone.utc),
             funding_rate=row[idx["value"]],
         )
         for row in rows
