@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -9,9 +10,10 @@ from urllib.parse import parse_qs, urlparse
 
 from research.data_access import load_funding_payments_for_backtest, load_ohlcv_bars_for_backtest
 from research.ledger import AdviceLedger
+from research.news_loader import load_news_items
 from research.news_pit import NewsItem, evaluate_news_alignment
 from research.risk_budget import compute_recommended_leverage
-from research.value_signals import build_long_term_value_advice, build_short_medium_advice
+from research.value_signals import AdviceCard, build_long_term_value_advice, build_short_medium_advice
 from storage.layered_storage import StorageLayer
 
 
@@ -305,9 +307,13 @@ HTML_PAGE = """<!DOCTYPE html>
     async function loadOverview() {
       const res = await fetch('/api/advice?' + getParams().toString());
       const data = await res.json();
-      views.overview.innerHTML = data.cards.map(renderCard).join('');
+      if (data.warning && (!data.cards || !data.cards.length)) {
+        views.overview.innerHTML = `<div class="card">${data.warning}</div>`;
+      } else {
+        views.overview.innerHTML = (data.cards || []).map(renderCard).join('');
+      }
       const newsBox = document.getElementById('newsList');
-      newsBox.innerHTML = data.news.length ? data.news.map(n => `
+      newsBox.innerHTML = (data.news && data.news.length) ? data.news.map(n => `
         <div style="padding:10px 0;border-bottom:1px solid var(--line)">
           <div><strong>${n.title}</strong> <span class="badge ${n.stance === 'aligned' ? 'long' : (n.stance === 'divergent' ? 'bad' : 'flat')}">${n.stance}</span></div>
           <div style="font-size:12px;color:var(--muted)">available_at: ${n.available_at} · ${n.note}</div>
@@ -371,18 +377,6 @@ HTML_PAGE = """<!DOCTYPE html>
 def _load_market_series(
     storage: StorageLayer, symbol: str, as_of: datetime
 ) -> tuple[list[float], list[float]]:
-    """从真实 Clean 层 K 线 + 衍生品资金费率加载收盘价序列与资金费率序列。
-
-    严格复用 research.data_access 的 PIT 安全读取（不自己写 SQL 过滤），
-    截止时间就是看板请求里的 as_of，与 Phase 2/3 的 PIT 约束完全一致——
-    看板不会因为"界面好看"而绕过 available_at <= as_of 的铁律。
-
-    空数据安全降级：若该 symbol 在 as_of 之前没有任何 Clean 层数据
-    （例如数据根目录为空、或 as_of 早于数据起点），返回两个空列表，
-    不抛异常——调用方 build_payload() 据此判断是否要跳过建议卡生成，
-    而不是让 build_long_term_value_advice 内部的 "closes must not be
-    empty" ValueError 直接把整个 HTTP 请求打挂。
-    """
     bars = load_ohlcv_bars_for_backtest(storage, symbol, as_of)
     if not bars:
         return [], []
@@ -422,17 +416,29 @@ def _sample_news() -> list[NewsItem]:
     ]
 
 
+def _resolve_news_pool(news_source: str | None) -> list[NewsItem]:
+    effective_source = news_source if news_source is not None else os.environ.get("TRADINGBOX_NEWS_SOURCE")
+    if effective_source:
+        return load_news_items(effective_source)
+    return _sample_news()
+
+
 def build_payload(
-    storage: StorageLayer, symbol: str, as_of: datetime, equity: float, dd_budget: float
+    storage: StorageLayer,
+    symbol: str,
+    as_of: datetime,
+    equity: float,
+    dd_budget: float,
+    news_source: str | None = None,
 ) -> dict[str, Any]:
     closes, funding = _load_market_series(storage, symbol, as_of)
 
     if not closes:
-        # 空数据安全降级：该 symbol 在 as_of 之前没有任何 Clean 层数据，
-        # 不调用 build_long_term_value_advice/build_short_medium_advice
-        # （它们对空 closes 会直接 raise ValueError），返回空建议卡列表
-        # 加提示信息，前端据此显示"无可用数据"而不是整页报错。
-        return {"cards": [], "news": [], "warning": f"{symbol} 在截止时间 {as_of.isoformat()} 之前没有可用的 Clean 层数据。"}
+        return {
+            "cards": [],
+            "news": [],
+            "warning": f"{symbol} 在截止时间 {as_of.isoformat()} 之前没有可用的 Clean 层数据。",
+        }
 
     lt_card = build_long_term_value_advice(
         symbol=symbol, closes=closes, funding_rates=funding, as_of=as_of
@@ -441,7 +447,7 @@ def build_payload(
         symbol=symbol, closes=closes, latest_funding_rate=funding[-1], as_of=as_of
     )
     news_views = evaluate_news_alignment(
-        items=_sample_news(), signal_side=sm_card.side, as_of=as_of, symbol=symbol
+        items=_resolve_news_pool(news_source), signal_side=sm_card.side, as_of=as_of, symbol=symbol
     )
 
     cards_out = []
@@ -493,6 +499,7 @@ def run_server(
     port: int = 8765,
     db_path: str = "data/research_ledger.duckdb",
     data_root: str = "data",
+    news_source: str | None = None,
 ) -> None:
     storage = StorageLayer(data_root=data_root)
     ledger = AdviceLedger(db_path=Path(db_path))
@@ -524,7 +531,10 @@ def run_server(
                 as_of = datetime.fromisoformat(as_of_str)
                 equity = float(qs.get("equity", ["10000"])[0])
                 dd_budget = float(qs.get("dd_budget", ["0.02"])[0])
-                self._send_json(200, build_payload(storage, symbol, as_of, equity, dd_budget))
+                self._send_json(
+                    200,
+                    build_payload(storage, symbol, as_of, equity, dd_budget, news_source=news_source),
+                )
                 return
 
             if parsed.path == "/api/ledger":
@@ -548,7 +558,6 @@ def run_server(
 
             if parsed.path == "/api/ledger/record":
                 c = body["card"]
-                from research.value_signals import AdviceCard
                 card = AdviceCard(
                     symbol=c["symbol"],
                     horizon=c["horizon"],
@@ -599,8 +608,13 @@ if __name__ == "__main__":
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--db-path", default="data/research_ledger.duckdb", help="账本DuckDB路径")
     parser.add_argument("--data-root", default="data", help="Clean层数据根目录，默认 data/")
+    parser.add_argument("--news-source", default=None, help="本地资讯文件/DuckDB路径，默认回退示例资讯")
     cli_args = parser.parse_args()
 
     run_server(
-        host=cli_args.host, port=cli_args.port, db_path=cli_args.db_path, data_root=cli_args.data_root,
+        host=cli_args.host,
+        port=cli_args.port,
+        db_path=cli_args.db_path,
+        data_root=cli_args.data_root,
+        news_source=cli_args.news_source,
     )
