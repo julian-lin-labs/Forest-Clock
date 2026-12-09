@@ -1,4 +1,4 @@
-# TradingBox 基线 0.0 依赖锁定版本
+# Forest Clock 基线 0.0 依赖锁定版本
 # 技术栈极简原则：Python / Parquet + DuckDB / Git / pytest
 # 暂不部署：ClickHouse / Redis / Grafana / Docker 编排
 

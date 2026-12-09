@@ -42,7 +42,7 @@ def ensure_utc(dt: datetime) -> datetime:
     if dt.tzinfo is None:
         raise NaiveDatetimeError(
             f"检测到裸时间（无时区信息）：{dt!r}。"
-            "TradingBox 要求所有时间字段显式带时区（标准为 UTC），"
+            "Forest Clock 要求所有时间字段显式带时区（标准为 UTC），"
             "请在构造 datetime 时附加 tzinfo=timezone.utc。"
         )
     return dt.astimezone(timezone.utc)

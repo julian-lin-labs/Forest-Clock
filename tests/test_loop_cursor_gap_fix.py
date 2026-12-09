@@ -94,6 +94,10 @@ class TestLoopCursorNoOddMinuteGaps:
         monkeypatch.setattr(schema_mod, "utcnow", fake_utcnow)
         import ingest.klines as klines_mod
         monkeypatch.setattr(klines_mod, "utcnow", fake_utcnow)
+        # run_ingest 的 compute_loop_start_time 也走 utcnow（统一时间源），
+        # 必须一并注入，否则首轮起点会用真实系统时间导致 start>=end 全部跳过。
+        import run_ingest as run_ingest_mod
+        monkeypatch.setattr(run_ingest_mod, "utcnow", fake_utcnow)
 
         storage = StorageLayer(data_root=str(tmp_path))
         ingestor = KlineIngestor(client=fake_server)

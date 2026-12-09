@@ -61,7 +61,7 @@ def render_html_report(summaries: list[QualitySummary]) -> str:
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<title>TradingBox 数据质量报告</title>
+<title>Forest Clock 数据质量报告</title>
 <style>
   body {{ font-family: -apple-system, "Microsoft YaHei", sans-serif; margin: 2rem; color: #1a1a1a; }}
   h1 {{ font-size: 1.4rem; }}
@@ -72,7 +72,7 @@ def render_html_report(summaries: list[QualitySummary]) -> str:
 </style>
 </head>
 <body>
-  <h1>TradingBox 数据质量报告</h1>
+  <h1>Forest Clock 数据质量报告</h1>
   <p class="meta">生成时间（UTC）：{generated_at}</p>
   <table>
     <thead>

@@ -41,7 +41,7 @@ logger = logging.getLogger(__name__)
 
 DATA_VISION_BASE_URL = "https://data.binance.vision"
 SOURCE_NAME = "binance_public"
-USER_AGENT = "tradingbox-ingest/0.0 (public-data-only; no-api-key)"
+USER_AGENT = "forest-clock-ingest/0.0 (public-data-only; no-api-key)"
 
 # Binance Data Vision 现货日线 K 线归档路径模板（UTC 日期）：
 #   /data/spot/daily/klines/{symbol}/{interval}/{symbol}-{interval}-{date}.zip

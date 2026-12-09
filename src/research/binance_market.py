@@ -102,7 +102,7 @@ class BinanceMarketClient:
         req = urllib.request.Request(
             url,
             headers={
-                "User-Agent": "TradingBox-V1.1/1.0",
+                "User-Agent": "ForestClock-V1.1/1.0",
                 "Accept": "application/json",
             },
         )

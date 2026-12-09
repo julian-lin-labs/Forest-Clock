@@ -1,5 +1,5 @@
 """
-TradingBox Phase 1 命令行入口：采集 → 存储 → 质量检查 → 报告。
+Forest Clock Phase 1 命令行入口：采集 → 存储 → 质量检查 → 报告。
 
 用法示例：
     # 单次运行：采集 BTCUSDT 最近的 1 分钟 K 线并写入 Raw/Clean 层，运行质量检查
@@ -60,6 +60,11 @@ from ingest.klines import KlineIngestor, PaginationFailure
 from quality.checks import QualityThresholds, load_quality_thresholds
 from quality.report import print_cli_summary
 from storage.layered_storage import StorageLayer, cleanup_stale_tmp_files, ingest_with_quality_pipeline
+
+# 统一时间源：所有"当前时间"取值走 common.schema.utcnow（可被测试注入），
+# 不直接调用 datetime.now(timezone.utc)。这样时间相关逻辑（如 --loop 续传
+# 起点、心跳时间）在测试中可被可控地模拟，避免真实系统时间污染。
+from common.schema import utcnow
 
 logger = logging.getLogger(__name__)
 
@@ -125,7 +130,7 @@ def _should_stop(shutdown_flag: dict, stop_file: str) -> bool:
 
 def _write_heartbeat(heartbeat_file: str, extra: dict | None = None) -> None:
     os.makedirs(os.path.dirname(os.path.abspath(heartbeat_file)) or ".", exist_ok=True)
-    now = datetime.now(timezone.utc).isoformat()
+    now = utcnow().isoformat()
     line = f"last_success_at={now}"
     if extra:
         for k, v in extra.items():
@@ -151,7 +156,7 @@ def compute_loop_start_time(storage: StorageLayer, symbol: str) -> datetime:
     """
     latest_event_time = storage.get_latest_clean_event_time(symbol)
     if latest_event_time is None:
-        return datetime.now(timezone.utc) - timedelta(hours=24)
+        return utcnow() - timedelta(hours=24)
     return latest_event_time + timedelta(milliseconds=1)
 
 
@@ -209,7 +214,7 @@ def run_live_ingest_once(
     跳过本轮继续"）。
     """
     ingestor = KlineIngestor()
-    end_time = datetime.now(timezone.utc)
+    end_time = utcnow()
     if start_time >= end_time:
         return {"records": 0, "clean_rows": 0, "quarantined_rows": 0}, _RoundOutcome("success")
 
@@ -313,7 +318,7 @@ def run_loop(
             logger.info("[%s] --loop 模式正常停止。", symbol)
             return EXIT_CODE_OK
 
-        now = datetime.now(timezone.utc)
+        now = utcnow()
         next_run = (now.replace(second=0, microsecond=0) + timedelta(minutes=1)) + timedelta(seconds=offset_seconds)
         sleep_seconds = max(0.0, (next_run - now).total_seconds())
         if max_iterations is None:  # 测试模式跳过真实 sleep
@@ -402,7 +407,7 @@ def run_backfill(symbol: str, start: datetime, end: datetime, data_root: str) ->
 def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
-    parser = argparse.ArgumentParser(description="TradingBox Phase 1 数据采集入口")
+    parser = argparse.ArgumentParser(description="Forest Clock Phase 1 数据采集入口")
     parser.add_argument("--symbol", required=True, choices=SUPPORTED_SYMBOLS)
     parser.add_argument("--mode", required=True, choices=("live", "backfill"))
     parser.add_argument("--start", help="回补起始日期 YYYY-MM-DD（mode=backfill 时必填）")

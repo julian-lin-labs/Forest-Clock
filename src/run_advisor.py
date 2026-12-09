@@ -1,14 +1,14 @@
 """
-TradingBox V1.1-A 命令行入口：生成结构化建议卡 → 记入本地账本 → 到期自动对账 → 账本查询。
+Forest Clock V1.1-A 命令行入口：生成结构化建议卡 → 记入本地账本 → 到期自动对账 → 账本查询。
 
 用法示例：
     # 生成双周期建议卡并记账（可指定历史 --as-of 做回溯）
-    python -m run_advisor advise --symbol BTCUSDT --data-root /home/julian/tradingbox_24h_run/data \
+    python -m run_advisor advise --symbol BTCUSDT --data-root /home/julian/forest-clock/data/ingest \
         --as-of 2026-12-04T12:00:00Z --format text
 
     # 用晚于建议时点的真实历史价格做自动对账
     python -m run_advisor settle --advice-id adv_xxxxxxxxxxxx --symbol ETHUSDT \
-        --data-root /home/julian/tradingbox_24h_run/data --settle-at 2026-12-06T06:40:00Z
+        --data-root /home/julian/forest-clock/data/ingest --settle-at 2026-12-06T06:40:00Z
 
     # 查看账本记录
     python -m run_advisor ledger --status settled --limit 20
@@ -179,6 +179,7 @@ def cmd_settle(args: argparse.Namespace) -> int:
     source_note = "manual_exit_price"
     if args.exit_price is not None:
         exit_price = args.exit_price
+        source_note = "manual_exit_price"
     else:
         if not args.symbol:
             print("错误：未指定 --exit-price 时必须指定 --symbol 以便从历史数据查找结算价。", file=sys.stderr)
@@ -188,7 +189,7 @@ def cmd_settle(args: argparse.Namespace) -> int:
             print(f"错误：{args.symbol} 在结算时间 {settle_at.isoformat()} 之前没有可用数据。", file=sys.stderr)
             return 1
         exit_price = bars[-1].close
-        source_note = f"{args.symbol}@{bars[-1].event_time.isoformat()}"
+        source_note = f"自动从历史数据取得结算价 {args.symbol}@{bars[-1].event_time.isoformat()}"
 
     try:
         summary = ledger.settle_advice(
@@ -263,7 +264,7 @@ def cmd_ledger(args: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
-    parser = argparse.ArgumentParser(description="TradingBox V1.1-A 结构化建议卡 CLI")
+    parser = argparse.ArgumentParser(description="Forest Clock V1.1-A 结构化建议卡 CLI")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     advise_parser = subparsers.add_parser("advise", help="生成双周期建议卡并记账")

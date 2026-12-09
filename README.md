@@ -1,4 +1,4 @@
-# TradingBox
+# Forest Clock
 
 量化数据基础设施与策略研究框架 —— 基线版本 **0.0**（Phase 0：基础设计）
 
@@ -18,7 +18,7 @@
 ## 目录结构
 
 ```
-tradingbox/
+forest-clock/
 ├── src/            # 核心源码（Phase 0 仅占位骨架）
 │   ├── ingest/     # 数据采集层（Adapter 模式，Phase 1 实现）
 │   ├── storage/    # 分层存储（Raw → Clean，DuckDB + Parquet，Phase 1 实现）
@@ -79,14 +79,14 @@ python -m run_ingest --symbol ETHUSDT --mode live --loop --data-root data
 
 ### 用 systemd 模板单元运行（推荐，Ubuntu 等 Linux 环境）
 
-用模板单元（如 `tradingbox@.service`），实例名即交易对代码：
+用模板单元（如 `forest-clock@.service`），实例名即交易对代码：
 
 ```ini
 [Service]
-WorkingDirectory=/path/to/tradingbox/src
-Environment=PYTHONPATH=/path/to/tradingbox/src
+WorkingDirectory=/path/to/forest-clock/src
+Environment=PYTHONPATH=/path/to/forest-clock/src
 Environment=TRADINGBOX_DISABLE_BINANCE_FALLBACK=1
-ExecStart=/path/to/tradingbox/.venv/bin/python -m run_ingest --symbol %i --mode live --loop --data-root /path/to/tradingbox/data
+ExecStart=/path/to/forest-clock/.venv/bin/python -m run_ingest --symbol %i --mode live --loop --data-root /path/to/forest-clock/data
 Restart=on-failure
 RestartSec=30
 RestartPreventExitStatus=3
@@ -94,7 +94,7 @@ RestartPreventExitStatus=3
 
 `RestartPreventExitStatus=3` 对应 418（IP 被封）的专用退出码，触发后不自动
 重启，需要人工确认解封后再手动启动。启动两个实例：
-`systemctl --user start tradingbox@BTCUSDT tradingbox@ETHUSDT`。
+`systemctl --user start forest-clock@BTCUSDT forest-clock@ETHUSDT`。
 
 ## 合规原则（贯穿全部阶段）
 

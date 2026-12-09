@@ -70,7 +70,7 @@ def resolve_base_urls(disable_fallback: bool | None = None) -> tuple[str, ...]:
         return (PRIMARY_BASE_URL,)
     return DEFAULT_BASE_URLS
 
-USER_AGENT = "tradingbox-ingest/0.0 (public-data-only; no-api-key)"
+USER_AGENT = "forest-clock-ingest/0.0 (public-data-only; no-api-key)"
 
 
 class BinancePublicAPIError(RuntimeError):
