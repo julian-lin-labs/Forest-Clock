@@ -27,6 +27,7 @@ DEFAULT_ADDRESS = os.environ.get("TB_WHALE_ADDRESS", "")  # 由用户配置要�
 POLL_SEC = 20                 # 后台轮询间隔
 MOVE_THRESHOLD_USD = 10_000.0  # 有效异动门槛：持仓变动价值阈值
 DEDUP_SEC = 2                 # 碎单合并窗口（秒）
+EVENT_MAX_AGE_SEC = 900       # 成交时间超过 15 分钟的异动不推送（视为历史成交，防重启误报旧消息）
 
 
 def _post(body: dict, timeout: int = 15) -> object:
@@ -128,6 +129,8 @@ class HyperliquidWhale:
             events.append({"kind": kind, "coin": coin, "side": p["side"], "label": self.label,
                            "szi": p["szi"], "prev_szi": prev, "delta_szi": delta,
                            "entry_px": p["entry_px"], "notional": p["notional"],
+                           "leverage": p.get("leverage"), "upnl": p.get("upnl", 0.0),
+                           "liq_px": p.get("liq_px"),
                            "delta_usd": abs(delta) * p["entry_px"], "ts": time.time()})
         for coin, prev in self._prev_positions.items():
             if coin not in cur and prev != 0:
@@ -152,15 +155,20 @@ class HyperliquidWhale:
                     p["open_avg_px"] = info["avg_px"]
             first = not self._primed
             events = self._detect_change(state["positions"])
-            # 事件时间用真实开/加仓时间（有则用），否则用采集时刻
+            # 事件时间用真实开/加仓成交时间（有则用），否则用采集时刻
+            now_s = time.time()
             open_ms_map = {p["coin"]: p.get("open_ms") for p in state["positions"]}
             for e in events:
-                e["ts"] = (open_ms_map.get(e["coin"]) or int(time.time() * 1000)) / 1000.0
+                e["ts"] = (open_ms_map.get(e["coin"]) or int(now_s * 1000)) / 1000.0
+                e["trade_s"] = e["ts"]   # 明确：这是成交时间
             self._prev_positions = {p["coin"]: p["szi"] for p in state["positions"]}
             self.snapshot = state
             self._primed = True
         if first:
             return   # 首轮只登记，不推送（重启后不误报既有持仓为新开仓）
+        # 只推"最近发生"的异动：成交时间超过 EVENT_MAX_AGE_SEC 的视为历史成交，丢弃（防止重启/补数据把旧成交当新异动）
+        now_s = time.time()
+        events = [e for e in events if now_s - e.get("ts", now_s) <= EVENT_MAX_AGE_SEC]
         if events and self._on_event:
             for e in events:
                 try:
@@ -216,7 +224,14 @@ def format_event(event: dict) -> str:
     """异动事件 → 电报文本。"""
     open_s = time.strftime("%m-%d %H:%M:%S", time.localtime(event["ts"]))
     label = event.get("label", "巨鲸")
+    lev = event.get("leverage")
+    lev_s = f"{lev}x" if lev else "—"
+    upnl = event.get("upnl")
+    upnl_s = f"{upnl:+,.0f}" if upnl is not None else "—"
+    liq = event.get("liq_px")
+    liq_s = f"｜强平 {liq:,.0f}" if liq else ""
     return (f"🐋 {label}异动：{event['kind']}\n"
             f"• {event['coin']} {event['side']}｜持仓 {event['prev_szi']:,.4f} → {event['szi']:,.4f}"
             f"（变动 ${event['delta_usd']:,.0f}）\n"
-            f"• 成交价 {event['entry_px']:,.2f}｜时间 {open_s}")
+            f"• 成交价 {event['entry_px']:,.2f}｜杠杆 {lev_s}｜浮动盈亏 {upnl_s} USDT{liq_s}\n"
+            f"• 成交时间 {open_s}")

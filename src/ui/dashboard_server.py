@@ -109,7 +109,14 @@ EMAIL_TO = os.environ.get("TB_EMAIL_TO", "").strip()
 EMAIL_FROM_NAME = os.environ.get("TB_EMAIL_FROM_NAME", "Forest-Clock").strip()  # 发件人显示名
 ENS_ETA = 40.0                                   # 集成权重：exp(-ETA × 近期 Brier)
 ALERT_PCT = {"BTCUSDT": float(os.environ.get("TB_ALERT_BTC", "1.0")), "ETHUSDT": float(os.environ.get("TB_ALERT_ETH", "1.5"))}
-ALERT_WINDOW, ALERT_COOLDOWN = 600, 1800         # 急涨急跌：10 分钟窗口；同方向 30 分钟内不重复
+ALERT_WINDOW, ALERT_COOLDOWN = 600, 3600         # 急涨急跌：10 分钟窗口；同方向 1 小时内不重复
+# 累计下跌告警：从近 N 小时高点回撤超过 X% 触发；同品种冷却 1 小时
+DIP_LOOKBACK_H = float(os.environ.get("TB_DIP_LOOKBACK_H", "4"))     # 回看窗口（小时）
+DIP_PCT = float(os.environ.get("TB_DIP_PCT", "3.0"))                 # 回撤阈值(%)
+DIP_COOLDOWN = 3600                                                   # 回撤告警冷却 1 小时
+# 整关口穿越告警：BTC 每 1000、ETH 每 100 美元一档；跨界即推，同档冷却 1 小时
+ROUND_STEP = {"BTCUSDT": 1000.0, "ETHUSDT": 100.0}
+ROUND_COOLDOWN = 3600                                                 # 同档 1 小时内不重复
 FEEDS = {
     "CoinDesk": "https://www.coindesk.com/arc/outboundfeeds/rss/",
     "Cointelegraph": "https://cointelegraph.com/rss",
@@ -998,6 +1005,9 @@ class Engine:
         self.stock_q: dict = {}
         self.pbuf: dict = {}
         self.last_alert: dict = {}
+        self.last_dip: dict = {}       # sym -> 上次回撤告警时间
+        self.last_round: dict = {}     # (sym, level) -> 上次关口告警时间
+        self.prev_price: dict = {}     # sym -> 上一 tick 价格（判断跨越）
         self.status = {"phase": "启动中", "last_cycle": 0, "errors": {}}
         self.long_hour: dict = {}
         self.stats_cache: dict = {}
@@ -1054,6 +1064,8 @@ class Engine:
                                     "chg_pct": (k[-1][4] / tk["open24"] - 1) * 100 if tk["open24"] else 0.0,
                                     "bars": [(b[0], b[2], b[3], b[6]) for b in k]}
             self._fast_alert(sym, k[-1][4])
+            self._dip_alert(sym, k[-1][4])
+            self._round_alert(sym, k[-1][4])
         changed = False
         with self.lock:
             for pos in self.pos.values():
@@ -1091,6 +1103,55 @@ class Engine:
                 self.last_alert[(sym, d)] = t
                 self.notify.send(f"⚠️ {NAMES[sym]} 10 分钟内{'上涨' if d > 0 else '下跌'} {abs(ret):.2f}%\n"
                                  f"{buf[0][1]:,.2f} → {price:,.2f} USDT")
+
+    def _dip_alert(self, sym: str, price: float) -> None:
+        """从近 N 小时高点回撤 ≥ DIP_PCT% 时告警（抓住持续阴跌）。同品种冷却 DIP_COOLDOWN。"""
+        try:
+            hours = int(max(1, round(DIP_LOOKBACK_H)))
+            bars = self.bn.klines(sym, "1h", hours + 1, ttl=120)
+        except Exception:
+            return
+        if not bars:
+            return
+        hi = max(b[2] for b in bars)            # 近 N 小时最高价
+        if hi <= 0:
+            return
+        drawdown = (price / hi - 1) * 100
+        if drawdown <= -DIP_PCT:
+            t = time.time()
+            if t - self.last_dip.get(sym, 0) > DIP_COOLDOWN:
+                self.last_dip[sym] = t
+                self.notify.send(f"🔻 {NAMES[sym]} 从近 {hours} 小时高点回撤 {drawdown:.1f}%\n"
+                                 f"高点 {hi:,.2f} → 现价 {price:,.2f} USDT")
+
+    def _round_alert(self, sym: str, price: float) -> None:
+        """整数关口穿越告警：BTC 每 1000、ETH 每 100 美元一档。跨界那刻推一次，同档冷却。"""
+        step = ROUND_STEP.get(sym)
+        if not step:
+            return
+        prev = self.prev_price.get(sym)
+        self.prev_price[sym] = price
+        if prev is None or prev == price:
+            return
+        # 找出 prev→price 之间跨越的所有 step 倍数关口
+        lo, hi = (prev, price) if prev < price else (price, prev)
+        first = math.floor(lo / step) * step
+        levels = []
+        lv = first
+        while lv <= hi:
+            if lo < lv <= hi and lv > 0:
+                levels.append(lv)
+            lv += step
+        if not levels:
+            return
+        t = time.time()
+        up = price > prev
+        for lv in levels:
+            if t - self.last_round.get((sym, lv), 0) > ROUND_COOLDOWN:
+                self.last_round[(sym, lv)] = t
+                arrow = "⬆️ 涨破" if up else "⬇️ 跌破"
+                self.notify.send(f"{arrow} {NAMES[sym]} {'上方' if up else '下方'}整数关口 {lv:,.0f}\n"
+                                 f"现价 {price:,.2f} USDT（{prev:,.2f} → {price:,.2f}）")
 
     # ---------- 仓位 ----------
     @staticmethod
