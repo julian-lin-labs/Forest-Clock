@@ -11,7 +11,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from common.schema import AssetClass, CryptoDerivative, DerivativeMetricType, QualityFlag, utcnow
 from ingest.binance_client import BinancePublicClient
@@ -19,6 +19,9 @@ from ingest.binance_client import BinancePublicClient
 FUNDING_RATE_PATH = "/fapi/v1/fundingRate"
 OPEN_INTEREST_HIST_PATH = "/futures/data/openInterestHist"
 SOURCE_NAME = "binance_public"
+# 合约接口在 fapi.binance.com（现货域名 data-api.binance.vision 上 /fapi/* 返回 404）。
+# 实测本机 fapi.binance.com 可直连（2026-12-10）。
+FUTURES_BASE_URLS = ("https://fapi.binance.com",)
 
 MAX_LIMIT_PER_REQUEST = 1000
 
@@ -88,7 +91,8 @@ class DerivativesIngestor:
     """资金费率与未平仓量采集器。"""
 
     def __init__(self, client: BinancePublicClient | None = None):
-        self._client = client or BinancePublicClient()
+        # 合约接口必须走 fapi.binance.com；未显式传入 client 时用 futures 域名。
+        self._client = client or BinancePublicClient(base_urls=FUTURES_BASE_URLS)
 
     def fetch_funding_rate(
         self,
@@ -111,6 +115,36 @@ class DerivativesIngestor:
         return [
             parse_funding_rate_row(row, received_at, ingested_at) for row in raw_rows
         ]
+
+    def fetch_funding_rate_range(
+        self,
+        symbol: str,
+        start_time: datetime,
+        end_time: datetime,
+    ) -> list[CryptoDerivative]:
+        """回补指定时间区间的资金费率（8h 一条）。按 endTime 向前分页，直到覆盖 start。"""
+        out: list[CryptoDerivative] = []
+        cursor_end = end_time
+        guard = 0
+        while cursor_end > start_time and guard < 5000:
+            guard += 1
+            batch = self.fetch_funding_rate(
+                symbol, start_time=start_time, end_time=cursor_end, limit=MAX_LIMIT_PER_REQUEST
+            )
+            if not batch:
+                break
+            out = batch + out
+            earliest = min(rec.event_time for rec in batch)
+            if earliest <= start_time:
+                break
+            # 下一批：以本批最早一条之前 1ms 作为新的 endTime
+            cursor_end = earliest - timedelta(milliseconds=1)
+        # 去重（同一 fundingTime 只留一条）+ 按时间排序
+        seen: dict = {}
+        for rec in out:
+            if start_time <= rec.event_time <= end_time:
+                seen[rec.event_time] = rec
+        return [seen[k] for k in sorted(seen)]
 
     def fetch_open_interest_hist(
         self,

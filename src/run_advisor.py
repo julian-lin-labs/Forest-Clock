@@ -261,6 +261,41 @@ def cmd_ledger(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_review(args: argparse.Namespace) -> int:
+    """汇总账本绩效复盘（原则 6 闭环）：胜率、净盈亏、成本、按品种/方向/归因拆解。"""
+    ledger = AdviceLedger(db_path=args.ledger_path)
+    r = ledger.performance_review()
+
+    if args.format == "json":
+        print(json.dumps({
+            "total": r.total, "settled": r.settled, "open": r.open, "wins": r.wins,
+            "win_rate": r.win_rate, "total_net_pnl": r.total_net_pnl,
+            "total_gross_pnl": r.total_gross_pnl, "total_cost": r.total_cost,
+            "avg_net_pnl": r.avg_net_pnl, "profit_factor": r.profit_factor,
+            "by_attribution": r.by_attribution, "by_symbol": r.by_symbol, "by_side": r.by_side,
+        }, ensure_ascii=False, indent=2))
+        return 0
+
+    if r.total == 0:
+        print("账本中暂无建议记录，无法复盘。")
+        return 0
+    print(f"=== 绩效复盘（共 {r.total} 条：已结算 {r.settled}，未结算 {r.open}）===")
+    if r.settled:
+        wr = f"{r.win_rate:.1%}" if r.win_rate is not None else "—"
+        pf = f"{r.profit_factor:.2f}" if r.profit_factor is not None else "—（无亏损）"
+        avg = f"{r.avg_net_pnl:+.4f}" if r.avg_net_pnl is not None else "—"
+        print(f"  胜率={wr}  盈亏比(z)={pf}  平均单笔净盈亏={avg}")
+        print(f"  毛收益合计={r.total_gross_pnl:+.4f}  成本合计={r.total_cost:.4f}  净收益合计={r.total_net_pnl:+.4f}")
+        print("  按归因：" + "  ".join(f"{k}={v}" for k, v in sorted(r.by_attribution.items())))
+        print("  按品种：" + "  ".join(
+            f"{k}({v['wins']}/{v['n']}, 净{v['net_pnl']:+.2f})" for k, v in r.by_symbol.items()))
+        print("  按方向：" + "  ".join(
+            f"{k}({v['wins']}/{v['n']}, 净{v['net_pnl']:+.2f})" for k, v in r.by_side.items()))
+    else:
+        print("  暂无已结算建议（先用 settle 结算后再复盘）。")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
@@ -302,6 +337,11 @@ def main(argv: list[str] | None = None) -> int:
     ledger_parser.add_argument("--limit", type=int, default=20)
     ledger_parser.add_argument("--format", choices=("text", "json"), default="text")
     ledger_parser.set_defaults(func=cmd_ledger)
+
+    review_parser = subparsers.add_parser("review", help="绩效复盘：胜率/净盈亏/成本/归因拆解")
+    review_parser.add_argument("--ledger-path", default=DEFAULT_LEDGER_PATH, help="账本DuckDB路径")
+    review_parser.add_argument("--format", choices=("text", "json"), default="text")
+    review_parser.set_defaults(func=cmd_review)
 
     args = parser.parse_args(argv)
     return args.func(args)

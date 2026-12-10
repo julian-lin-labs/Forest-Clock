@@ -57,6 +57,7 @@ from datetime import datetime, timedelta, timezone
 from ingest.backfill import HistoricalBackfiller
 from ingest.binance_client import BinancePublicAPIError, IpBannedError
 from ingest.klines import KlineIngestor, PaginationFailure
+from ingest.derivatives import DerivativesIngestor
 from quality.checks import QualityThresholds, load_quality_thresholds
 from quality.report import print_cli_summary
 from storage.layered_storage import StorageLayer, cleanup_stale_tmp_files, ingest_with_quality_pipeline
@@ -377,7 +378,26 @@ def run_loop(
             return EXIT_CODE_OK
 
 
-def run_backfill(symbol: str, start: datetime, end: datetime, data_root: str) -> int:
+def run_derivatives(symbol: str, start: datetime, end: datetime, data_root: str) -> int:
+    """采集/回补指定区间的资金费率并写入 Raw 层（crypto_derivatives）。"""
+    # end 传入的是当日 00:00，扩到当日 23:59:59，让单日区间也能覆盖当天 8h 结算点
+    end_inclusive = end + timedelta(days=1) - timedelta(milliseconds=1)
+    ingestor = DerivativesIngestor()
+    records = ingestor.fetch_funding_rate_range(symbol, start, end_inclusive)
+    if not records:
+        print(f"[{symbol}] {start.date()} ~ {end.date()} 未获取到资金费率记录。")
+        return 1
+    storage = StorageLayer(data_root=data_root)
+    path = storage.write_raw_derivatives(records)
+    print(
+        f"[{symbol}] 资金费率 {start.date()} ~ {end.date()}："
+        f"采集 {len(records)} 条（每 8h 一条），写入 Raw 层：{path}"
+    )
+    return 0
+
+
+def run_backfill(symbol: str, start: datetime, end: datetime, data_root: str,
+                 thresholds: QualityThresholds | None = None) -> int:
     """按日期范围回补历史 K 线，走完整质量流水线写入存储；失败日期单独汇报。"""
     backfiller = HistoricalBackfiller()
     result = backfiller.fetch_range(symbol, start, end)
@@ -392,7 +412,8 @@ def run_backfill(symbol: str, start: datetime, end: datetime, data_root: str) ->
         return 1 if result.failed_days else 0
 
     storage = StorageLayer(data_root=data_root)
-    pipeline_result = ingest_with_quality_pipeline(storage, symbol, result.records)
+    # 传入 per-symbol 质量阈值，使回补分区打标口径与 live/重放一致（此前不传→按默认 10×/20%）
+    pipeline_result = ingest_with_quality_pipeline(storage, symbol, result.records, thresholds)
 
     for date_str, summary in pipeline_result["quality_summaries"].items():
         print_cli_summary(summary)
@@ -409,7 +430,7 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(description="Forest Clock Phase 1 数据采集入口")
     parser.add_argument("--symbol", required=True, choices=SUPPORTED_SYMBOLS)
-    parser.add_argument("--mode", required=True, choices=("live", "backfill"))
+    parser.add_argument("--mode", required=True, choices=("live", "backfill", "derivatives"))
     parser.add_argument("--start", help="回补起始日期 YYYY-MM-DD（mode=backfill 时必填）")
     parser.add_argument("--end", help="回补结束日期 YYYY-MM-DD（mode=backfill 时必填）")
     parser.add_argument("--data-root", default="data", help="数据存储根目录，默认 data/")
@@ -447,6 +468,13 @@ def main(argv: list[str] | None = None) -> int:
         if not args.start or not args.end:
             parser.error("mode=backfill 时必须提供 --start 和 --end")
         return run_backfill(
+            args.symbol, _parse_date(args.start), _parse_date(args.end), args.data_root, thresholds
+        )
+
+    if args.mode == "derivatives":
+        if not args.start or not args.end:
+            parser.error("mode=derivatives 时必须提供 --start 和 --end")
+        return run_derivatives(
             args.symbol, _parse_date(args.start), _parse_date(args.end), args.data_root
         )
 

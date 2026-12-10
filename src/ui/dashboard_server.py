@@ -107,6 +107,10 @@ EMAIL_USER = os.environ.get("TB_EMAIL_USER", "").strip()
 EMAIL_PASS = os.environ.get("TB_EMAIL_PASS", "").strip()
 EMAIL_TO = os.environ.get("TB_EMAIL_TO", "").strip()
 EMAIL_FROM_NAME = os.environ.get("TB_EMAIL_FROM_NAME", "Forest-Clock").strip()  # 发件人显示名
+# 夜间邮件静默时段：[22:00, 08:00)。此期间只有 email_priority（巨鲸1号仓位变动）发邮件，
+# 其他邮件一律不发；电报/微信不受影响。跨零点，用小时集合判断。
+EMAIL_QUIET_START_HOUR = int(os.environ.get("TB_EMAIL_QUIET_START", "22"))
+EMAIL_QUIET_END_HOUR = int(os.environ.get("TB_EMAIL_QUIET_END", "8"))
 ENS_ETA = 40.0                                   # 集成权重：exp(-ETA × 近期 Brier)
 ALERT_PCT = {"BTCUSDT": float(os.environ.get("TB_ALERT_BTC", "1.0")), "ETHUSDT": float(os.environ.get("TB_ALERT_ETH", "1.5"))}
 ALERT_WINDOW, ALERT_COOLDOWN = 600, 3600         # 急涨急跌：10 分钟窗口；同方向 1 小时内不重复
@@ -759,7 +763,30 @@ class Notifier:
     def enabled(self) -> bool:
         return bool(self.token and self.chat)
 
-    def send(self, text: str) -> None:
+    @staticmethod
+    def _in_quiet_hours(now: datetime | None = None) -> bool:
+        """当前是否处于夜间邮件静默时段 [QUIET_START, QUIET_END)（可跨零点）。"""
+        h = (now or datetime.now()).hour
+        start, end = EMAIL_QUIET_START_HOUR, EMAIL_QUIET_END_HOUR
+        if start == end:
+            return False
+        if start < end:
+            return start <= h < end
+        return h >= start or h < end   # 跨零点，如 22..8
+
+    def _email_allowed_now(self, email_priority: bool) -> bool:
+        """夜间静默时段只放行 email_priority（巨鲸1号）；其余时段全部放行。"""
+        if not self._in_quiet_hours():
+            return True
+        return email_priority
+
+    def send(self, text: str, email_priority: bool = False, email: bool = True) -> None:
+        """推送一条消息。
+
+        - 电报/微信：始终发送。
+        - 邮件：email=False 时完全不发（如急涨急跌/关口，只在整点摘要体现）；
+                否则白天发、夜间静默时段仅放行 email_priority（巨鲸1号）。
+        """
         if self.enabled:
             try:
                 self.q.put_nowait(text[:3500])
@@ -770,7 +797,7 @@ class Notifier:
                 self.wq.put_nowait(text[:3500])
             except queue.Full:
                 pass
-        if self.email_ok:
+        if email and self.email_ok and self._email_allowed_now(email_priority):
             try:
                 self.eq.put_nowait(text[:50000])
             except queue.Full:
@@ -1151,7 +1178,7 @@ class Engine:
                 self.last_round[(sym, lv)] = t
                 arrow = "⬆️ 涨破" if up else "⬇️ 跌破"
                 self.notify.send(f"{arrow} {NAMES[sym]} {'上方' if up else '下方'}整数关口 {lv:,.0f}\n"
-                                 f"现价 {price:,.2f} USDT（{prev:,.2f} → {price:,.2f}）")
+                                 f"现价 {price:,.2f} USDT（{prev:,.2f} → {price:,.2f}）", email=False)   # 关口只发电报
 
     # ---------- 仓位 ----------
     @staticmethod
@@ -1398,6 +1425,21 @@ class Engine:
                 p = self.prices.get(s)
                 if p:
                     lines.append(f"• {NAMES[s]}: ${p['price']:,.2f}（24h {p['chg_pct']:+.2f}%）")
+            # 整数关口位置（原独立告警已并入整点摘要，不再单独发邮件）
+            for s in SYMBOLS:
+                p = self.prices.get(s)
+                step = ROUND_STEP.get(s)
+                if not p or not step:
+                    continue
+                price = p["price"]
+                below = (price // step) * step
+                above = below + step
+                gap_up = (above - price) / price * 100
+                gap_dn = (price - below) / price * 100
+                if zh:
+                    lines.append(f"  ↕ {NAMES[s]} 关口：{below:,.0f}（距-{gap_dn:.2f}%）/ {above:,.0f}（距+{gap_up:.2f}%）")
+                else:
+                    lines.append(f"  ↕ {NAMES[s]} levels: {below:,.0f} (-{gap_dn:.2f}%) / {above:,.0f} (+{gap_up:.2f}%)")
 
             # 🚨 异动与突发新闻（15m 涨跌幅 > ±ALERT_MOVE_PCT 或近期高严重度新闻）
             alerts = []
@@ -1452,22 +1494,27 @@ class Engine:
             return "\n".join(lines)
 
     def _on_whale_event(self, event: dict) -> None:
-        """巨鲸异动（非定时汇报时段）：实时电报 + 邮件推送。"""
+        """巨鲸异动：电报实时推；邮件仅白天发，夜间静默时段只有巨鲸1号发邮件。"""
         text = format_event(event)
+        is_whale1 = event.get("label") == "巨鲸1号"
         try:
-            self.notify.send(text)   # 电报
+            # 电报全天正常；夜间静默不影响电报
+            self.notify.send(text, email_priority=is_whale1)
         except Exception:
             pass
-        self._send_email(text, subject=f"🐋 {event.get('label','巨鲸')}异动 · {event.get('kind','')}")
+        # _send_email 是直发 Resend（不走 notify 队列），需单独做静默判断
+        if self.notify._email_allowed_now(is_whale1):
+            self._send_email(text, subject=f"🐋 {event.get('label','巨鲸')}异动 · {event.get('kind','')}")
 
     def _on_chain_event(self, event: dict) -> None:
-        """链上变动（噪音1）：同时发邮件（Resend）+ 电报。"""
+        """链上变动（噪音1）：营业时段发邮件 + 电报；夜间邮件静默。"""
         text = format_chain_event(event, DIGEST_LANG != "en")
         try:
-            self.notify.send(text)   # 电报
+            self.notify.send(text)   # 电报全天；邮件由 send 内部按静默规则拦截
         except Exception:
             pass
-        self._send_email(text, subject=f"🔗 链上变动 · {event.get('label','')}")
+        if self.notify._email_allowed_now(False):
+            self._send_email(text, subject=f"🔗 链上变动 · {event.get('label','')}")
 
     def _send_email(self, text: str, subject: str = "Forest Clock 通知") -> None:
         """经 Resend HTTPS API 发邮件（配置在 ~/.forest-clock/resend.env，不进仓库）。"""

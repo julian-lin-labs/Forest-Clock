@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
@@ -39,6 +39,24 @@ class SettlementSummary:
     hit_stop: bool
     attribution: AttributionReason
     notes: str
+
+
+@dataclass(frozen=True)
+class PerformanceReview:
+    """账本绩效复盘汇总（原则 6：绩效复盘闭环）。"""
+    total: int
+    settled: int
+    open: int
+    wins: int                      # 净盈亏 > 0 的已结算建议数
+    win_rate: float | None         # 已结算中的胜率
+    total_net_pnl: float
+    total_gross_pnl: float
+    total_cost: float
+    avg_net_pnl: float | None
+    profit_factor: float | None    # 总盈利 / 总亏损（绝对值）
+    by_attribution: dict[str, int] = field(default_factory=dict)
+    by_symbol: dict[str, dict] = field(default_factory=dict)
+    by_side: dict[str, dict] = field(default_factory=dict)
 
 
 class AdviceLedger:
@@ -240,4 +258,66 @@ class AdviceLedger:
             hit_stop=hit_stop,
             attribution=attribution,
             notes=notes,
+        )
+
+    def performance_review(self) -> PerformanceReview:
+        """从账本汇总绩效表现（原则 6 闭环：复盘）。按整体/品种/方向/归因拆解。"""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT symbol, side, status, gross_pnl, total_cost, net_pnl, attribution
+                FROM advice_ledger
+                """
+            ).fetchall()
+
+        total = len(rows)
+        settled_rows = [r for r in rows if r[2] == "settled"]
+        settled = len(settled_rows)
+        open_rows = total - settled
+
+        def _acc(sel):
+            syms: dict[str, dict] = {}
+            for r in sel:
+                key = r[0]
+                d = syms.setdefault(key, {"n": 0, "wins": 0, "net_pnl": 0.0})
+                d["n"] += 1
+                if r[5] is not None and r[5] > 0:
+                    d["wins"] += 1
+                d["net_pnl"] += float(r[5] or 0.0)
+            return syms
+
+        wins = sum(1 for r in settled_rows if r[5] is not None and r[5] > 0)
+        total_net = sum(float(r[5] or 0.0) for r in settled_rows)
+        total_gross = sum(float(r[3] or 0.0) for r in settled_rows)
+        total_cost = sum(float(r[4] or 0.0) for r in settled_rows)
+        gains = sum(float(r[5]) for r in settled_rows if r[5] is not None and r[5] > 0)
+        losses = abs(sum(float(r[5]) for r in settled_rows if r[5] is not None and r[5] < 0))
+
+        by_attr: dict[str, int] = {}
+        for r in settled_rows:
+            if r[6]:
+                by_attr[r[6]] = by_attr.get(r[6], 0) + 1
+
+        by_side: dict[str, dict] = {}
+        for r in settled_rows:
+            d = by_side.setdefault(r[1], {"n": 0, "wins": 0, "net_pnl": 0.0})
+            d["n"] += 1
+            if r[5] is not None and r[5] > 0:
+                d["wins"] += 1
+            d["net_pnl"] += float(r[5] or 0.0)
+
+        return PerformanceReview(
+            total=total,
+            settled=settled,
+            open=open_rows,
+            wins=wins,
+            win_rate=(wins / settled) if settled else None,
+            total_net_pnl=total_net,
+            total_gross_pnl=total_gross,
+            total_cost=total_cost,
+            avg_net_pnl=(total_net / settled) if settled else None,
+            profit_factor=(gains / losses) if losses > 0 else None,
+            by_attribution=by_attr,
+            by_symbol=_acc(settled_rows),
+            by_side=by_side,
         )
