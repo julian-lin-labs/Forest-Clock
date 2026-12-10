@@ -2160,7 +2160,7 @@ function renderMarket(){const st=S.state;if(!st)return;$('#pair').textContent=NA
 
 /* ---------- 仓位页 ---------- */
 function countdown(ms){if(!ms)return '—';const s=Math.max(0,(ms-Date.now())/1000),d=Math.floor(s/86400),hh=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);return d?d+'天'+hh+'时':hh?hh+'时'+m+'分':m+'分'}
-function renderWhale(){const st=S.state;if(!st)return;const w=st.whale||{},box=$('#wpos'),sum=$('#whsum'),tl=$('#wtl');if(!w.ok||!(w.positions||[]).length){sum.textContent='巨鲸1号：数据获取中…';box.replaceChildren();tl.textContent='';return}
+function renderWhale(){const st=S.state;if(!st)return;const w=st.whale||{},box=$('#wpos'),sum=$('#whsum'),tl=$('#wtl');if(!w.ok){sum.textContent='巨鲸1号：数据获取中…';box.replaceChildren();tl.textContent='';return}if(!(w.positions||[]).length){sum.textContent='巨鲸1号 · 账户价值 $'+fmt(w.account_value,0)+' · 更新 '+tm((w.ts||0)*1000);box.replaceChildren(h('tr',{},h('td',{class:'sub',colspan:'7'},'该地址当前无持仓')));tl.textContent='';return}
  sum.textContent='🐋 巨鲸1号 · 账户价值 $'+fmt(w.account_value,0)+' · 保证金 $'+fmt(w.margin_used,0)+' · 更新 '+tm((w.ts||0)*1000);
  const rows=[h('tr',{},h('th',{},'币种'),h('th',{},'方向'),h('th',{},'杠杆'),h('th',{},'仓位规模'),h('th',{},'开仓/均价'),h('th',{},'开仓时间'),h('th',{},'浮盈'))];
  (w.positions||[]).forEach(p=>{const px=p.open_avg_px||p.entry_px;rows.push(h('tr',{},
@@ -2170,7 +2170,7 @@ function renderWhale(){const st=S.state;if(!st)return;const w=st.whale||{},box=$
  box.replaceChildren(...rows);
  tl.textContent='持仓异动（新开/平仓/方向反转/增减仓）会实时推送到电报与邮件。';
 }
-function renderWhale2(){const st=S.state;if(!st)return;const w=st.whale2||{},box=$('#w2pos'),sum=$('#wh2sum'),tl=$('#w2tl');if(!w.ok||!(w.positions||[]).length){sum.textContent='巨鲸2号：数据获取中…';box.replaceChildren();tl.textContent='';return}
+function renderWhale2(){const st=S.state;if(!st)return;const w=st.whale2||{},box=$('#w2pos'),sum=$('#wh2sum'),tl=$('#w2tl');if(!w.ok){sum.textContent='巨鲸2号：数据获取中…';box.replaceChildren();tl.textContent='';return}if(!(w.positions||[]).length){sum.textContent='🐋 巨鲸2号 · 账户价值 $'+fmt(w.account_value,0)+' · 更新 '+tm((w.ts||0)*1000);box.replaceChildren(h('tr',{},h('td',{class:'sub',colspan:'7'},'该地址当前无持仓')));tl.textContent='';return}
  sum.textContent='🐋 巨鲸2号 · 账户价值 $'+fmt(w.account_value,0)+' · 保证金 $'+fmt(w.margin_used,0)+' · 更新 '+tm((w.ts||0)*1000);
  const rows=[h('tr',{},h('th',{},'币种'),h('th',{},'方向'),h('th',{},'杠杆'),h('th',{},'仓位规模'),h('th',{},'开仓/均价'),h('th',{},'开仓时间'),h('th',{},'浮盈'))];
  (w.positions||[]).forEach(p=>{const px=p.open_avg_px||p.entry_px;rows.push(h('tr',{},
