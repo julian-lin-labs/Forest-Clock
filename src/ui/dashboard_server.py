@@ -1494,16 +1494,16 @@ class Engine:
             return "\n".join(lines)
 
     def _on_whale_event(self, event: dict) -> None:
-        """巨鲸异动：电报实时推；邮件仅白天发，夜间静默时段只有巨鲸1号发邮件。"""
+        """巨鲸异动：电报实时推；邮件白天全部发，夜间静默时段巨鲸1号/2号仍发邮件。"""
         text = format_event(event)
-        is_whale1 = event.get("label") == "巨鲸1号"
+        is_whale = event.get("label") in ("巨鲸1号", "巨鲸2号")   # 夜间白名单：两个巨鲸都放行
         try:
             # 电报全天正常；夜间静默不影响电报
-            self.notify.send(text, email_priority=is_whale1)
+            self.notify.send(text, email_priority=is_whale)
         except Exception:
             pass
         # _send_email 是直发 Resend（不走 notify 队列），需单独做静默判断
-        if self.notify._email_allowed_now(is_whale1):
+        if self.notify._email_allowed_now(is_whale):
             self._send_email(text, subject=f"🐋 {event.get('label','巨鲸')}异动 · {event.get('kind','')}")
 
     def _on_chain_event(self, event: dict) -> None:
