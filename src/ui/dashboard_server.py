@@ -2385,6 +2385,8 @@ $('#histtoggle').onclick=()=>{S.hist=!S.hist;$('#histwrap').style.display=S.hist
  if(S.hist)loadHist(true)};
 $('#trmore').onclick=()=>{S.trAll=!S.trAll;renderTrades()};
 ctlMarket();ctlStock();ctlTop();ctlMon();ctlPosTab();nav();
+$('#mkt-coin').style.display=(S.mtop==='stock')?'none':'block';
+$('#mkt-stock').style.display=(S.mtop==='stock')?'block':'none';
 mc.load();loadStats();poll();whoami();
 setInterval(poll,3000);setInterval(()=>mc.tail(),2000);setInterval(()=>(S.mtop!=='BTCUSDT'&&S.mtop!=='ETHUSDT')&&sc.tail(),20000);setInterval(()=>mc.load(),300000);setInterval(loadStats,300000);setInterval(()=>mc.loadMarks(),60000);
 setInterval(()=>S.hist&&loadHist(true),60000);window.addEventListener('resize',()=>{mc.draw();sc.draw();if(S.state&&S.state.myacct)renderAcct()});

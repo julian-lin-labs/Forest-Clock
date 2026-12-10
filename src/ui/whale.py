@@ -51,6 +51,7 @@ class HyperliquidWhale:
         self.snapshot: dict = {"ok": False, "positions": [], "ts": 0}
         self.last_change: dict = {}        # coin -> 最近变动信息
         self._prev_positions: dict[str, float] = {}   # coin -> szi（上次快照，用于对比）
+        self._primed = False               # 首轮只登记不推送（避免重启后把既有持仓误报为「新开仓」）
 
     # ---------- 采集 ----------
 
@@ -149,9 +150,17 @@ class HyperliquidWhale:
                 if info:
                     p["open_ms"] = info["open_ms"]
                     p["open_avg_px"] = info["avg_px"]
+            first = not self._primed
             events = self._detect_change(state["positions"])
+            # 事件时间用真实开/加仓时间（有则用），否则用采集时刻
+            open_ms_map = {p["coin"]: p.get("open_ms") for p in state["positions"]}
+            for e in events:
+                e["ts"] = (open_ms_map.get(e["coin"]) or int(time.time() * 1000)) / 1000.0
             self._prev_positions = {p["coin"]: p["szi"] for p in state["positions"]}
             self.snapshot = state
+            self._primed = True
+        if first:
+            return   # 首轮只登记，不推送（重启后不误报既有持仓为新开仓）
         if events and self._on_event:
             for e in events:
                 try:
