@@ -35,15 +35,22 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import smtplib
+import ssl
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
-from email.utils import parsedate_to_datetime
+from email.mime.text import MIMEText
+from email.utils import formataddr, parsedate_to_datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+
+# 同目录导入巨鲸监控模块（dashboard_server.py 由 systemd 直接执行，无 PYTHONPATH）
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from whale import HyperliquidWhale, format_event  # noqa: E402
 
 # ------------------------------ 配置 ------------------------------
 HOSTS = ["https://data-api.binance.vision"] + (
@@ -63,6 +70,21 @@ TARGET_VOL = {"short": 0.006, "long": 0.08}    # 波动率目标（单个持有�
 STRICT = os.environ.get("TB_SIM_STRICT") == "1"  # 1=预期收益不超过成本就不开仓
 CYCLE_SEC = 600                                  # 预测刷新周期：10 分钟
 NEWS_SEC = 600
+DIGEST_INTERVAL_SEC = 3600                       # 电报摘要推送间隔：每小时整点一次（预测刷新仍为 CYCLE_SEC）
+ALERT_MOVE_PCT = float(os.environ.get("TB_ALERT_MOVE_PCT", "1.5"))   # 推送模板：15m 急涨急跌阈值(%)
+POS_STOP_LOSS_U = float(os.environ.get("TB_POS_STOP_LOSS_U", "-30"))   # 推送模板：单仓浮亏预警阈值(U)
+POS_TAKE_PROFIT_U = float(os.environ.get("TB_POS_TAKE_PROFIT_U", "200"))  # 推送模板：单仓浮盈止盈阈值(U)
+DIGEST_LANG = os.environ.get("TB_DIGEST_LANG", "zh").lower()   # 推送语言：zh / en
+# 微信推送目标（Hermes 通道，形如 weixin:<chat_id>）。空 = 不发微信。
+# 通过本机 `hermes send --to <target>` 外发，复用 Hermes gateway 凭据，不在此进程直连 iLink。
+WEIXIN_TARGET = os.environ.get("TB_WEIXIN_TARGET", "").strip()
+# 邮件推送：发件凭据走环境变量（不入库、不硬编码）。收件人 TB_EMAIL_TO，空 = 不发邮件。
+EMAIL_HOST = os.environ.get("TB_EMAIL_SMTP_HOST", "smtp.qq.com").strip()
+EMAIL_PORT = int(os.environ.get("TB_EMAIL_SMTP_PORT", "465"))
+EMAIL_USER = os.environ.get("TB_EMAIL_USER", "").strip()
+EMAIL_PASS = os.environ.get("TB_EMAIL_PASS", "").strip()
+EMAIL_TO = os.environ.get("TB_EMAIL_TO", "").strip()
+EMAIL_FROM_NAME = os.environ.get("TB_EMAIL_FROM_NAME", "Forest-Clock").strip()  # 发件人显示名
 ENS_ETA = 40.0                                   # 集成权重：exp(-ETA × 近期 Brier)
 ALERT_PCT = {"BTCUSDT": float(os.environ.get("TB_ALERT_BTC", "1.0")), "ETHUSDT": float(os.environ.get("TB_ALERT_ETH", "1.5"))}
 ALERT_WINDOW, ALERT_COOLDOWN = 600, 1800         # 急涨急跌：10 分钟窗口；同方向 30 分钟内不重复
@@ -75,7 +97,7 @@ FEEDS = {
 RANGES = {"1h": ("1m", 60), "24h": ("5m", 288), "1w": ("1h", 168), "1m": ("4h", 180), "3m": ("1d", 90), "1y": ("1d", 365)}
 YRANGES = {"1d": ("5m", "1d", 300_000), "5d": ("15m", "5d", 900_000), "1mo": ("60m", "1mo", 3_600_000),
            "3mo": ("1d", "3mo", 86_400_000), "1y": ("1d", "1y", 86_400_000), "5y": ("1wk", "5y", 604_800_000)}
-DEFAULT_TS_HOSTS = ["julian-vostro-13-5310.tailef7f46.ts.net"]   # 你的 Tailscale 域名（启动时还会自动探测并合并）
+DEFAULT_TS_HOSTS = []   # 你的 Tailscale 域名（启动时自动探测，或用 TB_TAILSCALE_HOSTS 指定）
 VERSION = "2.1"
 TG_FILE = Path(os.environ.get("TB_TELEGRAM_FILE") or Path.home() / ".forest-clock" / "telegram.json")
 
@@ -587,9 +609,20 @@ class Notifier:
     def __init__(self) -> None:
         self.token, self.chat = self._load()
         self.q: queue.Queue = queue.Queue(maxsize=200)
+        self.wq: queue.Queue = queue.Queue(maxsize=200)   # 微信发送队列
+        self.eq: queue.Queue = queue.Queue(maxsize=200)   # 邮件发送队列
+        self.weixin_target = WEIXIN_TARGET
+        self.email_ok = bool(EMAIL_USER and EMAIL_PASS and EMAIL_TO)
+        self.email_to = EMAIL_TO
         self.last_ok, self.last_err = 0.0, "" if self.enabled else "未配置（运行 --setup-telegram）"
+        self.wx_last_ok, self.wx_last_err = 0.0, "" if self.weixin_target else "未配置（TB_WEIXIN_TARGET 为空）"
+        self.em_last_ok, self.em_last_err = 0.0, "" if self.email_ok else "未配置（TB_EMAIL_USER/PASS/TO 不全）"
         if self.enabled:
             threading.Thread(target=self._worker, daemon=True, name="telegram").start()
+        if self.weixin_target:
+            threading.Thread(target=self._weixin_worker, daemon=True, name="weixin").start()
+        if self.email_ok:
+            threading.Thread(target=self._email_worker, daemon=True, name="email").start()
 
     @staticmethod
     def _load() -> tuple[str, str]:
@@ -612,6 +645,67 @@ class Notifier:
                 self.q.put_nowait(text[:3500])
             except queue.Full:
                 pass
+        if self.weixin_target:
+            try:
+                self.wq.put_nowait(text[:3500])
+            except queue.Full:
+                pass
+        if self.email_ok:
+            try:
+                self.eq.put_nowait(text[:50000])
+            except queue.Full:
+                pass
+
+    def _email_worker(self) -> None:
+        """邮件通道：SMTP_SSL 直发（发件凭据走环境变量），收件人 TB_EMAIL_TO。"""
+        while True:
+            text = self.eq.get()
+            for _ in range(3):
+                try:
+                    msg = MIMEText(text, "plain", "utf-8")
+                    msg["Subject"] = self._email_subject(text)
+                    msg["From"] = formataddr((EMAIL_FROM_NAME, EMAIL_USER))
+                    msg["To"] = self.email_to
+                    with smtplib.SMTP_SSL(EMAIL_HOST, EMAIL_PORT, timeout=30,
+                                          context=ssl.create_default_context()) as s:
+                        s.login(EMAIL_USER, EMAIL_PASS)
+                        s.sendmail(EMAIL_USER, [self.email_to], msg.as_string())
+                    self.em_last_ok, self.em_last_err = time.time(), ""
+                    break
+                except Exception as e:
+                    self.em_last_err = f"邮件发送失败（{type(e).__name__}: {str(e)[:150]}）"
+                    time.sleep(5)
+            time.sleep(1.1)
+
+    @staticmethod
+    def _email_subject(text: str) -> str:
+        """从推送文本首行生成邮件主题（截断到 78 字符）。"""
+        head = next((ln.strip() for ln in text.splitlines() if ln.strip()), "Forest Clock")
+        head = head[:78]
+        return f"[Forest Clock] {head}"
+
+    def _weixin_worker(self) -> None:
+        """微信通道：走本机 `hermes send --to <target>`（Hermes gateway 凭据），不直连 iLink。"""
+        hermes = os.environ.get("HERMES_BIN") or "hermes"
+        while True:
+            text = self.wq.get()
+            for _ in range(3):
+                try:
+                    r = subprocess.run([hermes, "send", "--to", self.weixin_target, text],
+                                       capture_output=True, text=True, timeout=60)
+                    if r.returncode == 0:
+                        self.wx_last_ok, self.wx_last_err = time.time(), ""
+                    else:
+                        self.wx_last_err = f"hermes send 退出码 {r.returncode}: {(r.stderr or r.stdout or '')[:200]}"
+                        time.sleep(3)
+                    break
+                except subprocess.TimeoutExpired:
+                    self.wx_last_err = "hermes send 超时"
+                    time.sleep(3)
+                except Exception as e:
+                    self.wx_last_err = f"微信发送失败（{type(e).__name__}）"
+                    time.sleep(3)
+            time.sleep(1.1)
 
     def _worker(self) -> None:
         while True:
@@ -638,7 +732,11 @@ class Notifier:
             time.sleep(1.1)
 
     def status(self) -> dict:
-        return {"enabled": self.enabled, "last_ok": self.last_ok, "err": self.last_err}
+        return {"enabled": self.enabled, "last_ok": self.last_ok, "err": self.last_err,
+                "weixin_enabled": bool(self.weixin_target), "weixin_target": self.weixin_target,
+                "weixin_last_ok": self.wx_last_ok, "weixin_err": self.wx_last_err,
+                "email_enabled": self.email_ok, "email_to": self.email_to,
+                "email_last_ok": self.em_last_ok, "email_err": self.em_last_err}
 
 
 def setup_telegram() -> int:
@@ -671,7 +769,7 @@ def setup_telegram() -> int:
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump({"token": token, "chat_id": str(chat)}, f)
     try:
-        tg_call(token, "sendMessage", {"chat_id": str(chat), "text": "✅ Forest Clock 已连接电报。之后每 10 分钟推送行情与预测，急涨急跌和重要新闻会单独提醒。"})
+        tg_call(token, "sendMessage", {"chat_id": str(chat), "text": "✅ Forest Clock 已连接电报。之后每个整点推送一次行情与预测，急涨急跌和重要新闻会单独提醒。"})
         print(f"完成：已保存到 {TG_FILE}（权限 600），测试消息已发送。重启仪表盘后生效。")
     except Exception as e:
         print(f"已保存配置，但测试消息发送失败（{type(e).__name__}）。")
@@ -743,6 +841,9 @@ def dir_label(d: int) -> str:
 class Engine:
     def __init__(self, dirp: Path, bn: Binance, yh: Yahoo, news: News, notify: Notifier) -> None:
         self.dir, self.bn, self.yh, self.news, self.notify = dirp, bn, yh, news, notify
+        self.last_digest_hour = -1   # 上次推送所在小时桶（每整点推一次）
+        # Hyperliquid 巨鲸监控（后台线程采集，异动实时推送）
+        self.whale = HyperliquidWhale(on_event=self._on_whale_event)
         dirp.mkdir(parents=True, exist_ok=True)
         self.db = DB(dirp / "history.db")
         self.lock = threading.RLock()
@@ -1048,33 +1149,156 @@ class Engine:
                     pass
             self.status["last_cycle"] = time.time()
         self.save()
-        self.notify.send(self.digest())
+
+    def _digest_loop(self) -> None:
+        """独立整点推送线程：整点后 5~90 秒窗口内、且本小时未发，则推送一次 digest。
+
+        与 cycle 解耦，避免 warm_up/cycle 时机漂移导致推送落在非整点（如 11:07）。
+        """
+        while not self.stop_flag:
+            try:
+                now = time.time()
+                lt = time.localtime(now)
+                hour_bucket = int(now // 3600)
+                # 整点后 5 秒起、90 秒内，且本小时尚未推送
+                if lt.tm_min == 0 and 5 <= lt.tm_sec <= 90 and hour_bucket != self.last_digest_hour:
+                    self.last_digest_hour = hour_bucket
+                    self.notify.send(self.digest())
+            except Exception as e:
+                log(f"整点推送异常：{type(e).__name__}: {str(e)[:80]}")
+            time.sleep(15)
 
     def digest(self) -> str:
+        zh = DIGEST_LANG != "en"
+        T = {
+            "price": "💰 现价" if zh else "💰 Price",
+            "alert_hdr": "🚨 异动与突发新闻" if zh else "🚨 Alerts & Breaking News",
+            "calm": "• 🟢 盘面平稳，暂无急涨急跌及重大新闻" if zh else "• 🟢 Market calm, no sharp moves or major news",
+            "spike": ("• 急涨急跌：{} 15m 急{} {:+.1f}%" if zh else "• Spike: {} 15m {} {:+.1f}%"),
+            "news": "• 突发新闻：{}" if zh else "• Breaking: {}",
+            "h1": "⏱ 未来 1 小时" if zh else "⏱ Next 1 Hour",
+            "h15": "📅 未来 15 天" if zh else "📅 Next 15 Days",
+            "risk": "💡 风控提示：{}" if zh else "💡 Risk Note: {}",
+            "pos": "📦 当前仓位（总{} {:+,.1f}U）" if zh else "📦 Positions (total {} {:+,.1f}U)",
+            "profit": "浮盈" if zh else "P/L",
+            "up": "涨" if zh else "up", "down": "跌" if zh else "down",
+        }
+        dirs = {1: ("🟢 看多" if zh else "🟢 Long"), -1: ("🔴 看空" if zh else "🔴 Short"),
+                0: ("⚪ 观望" if zh else "⚪ Neutral")}
+        confs = {"high": ("🔥 高信度" if zh else "🔥 High"), "normal": ("✅ 中信度" if zh else "✅ Med")}
         with self.lock:
-            lines = [f"📊 Forest Clock {datetime.now().strftime('%m-%d %H:%M')}"]
+            lines = [f"🌲 Forest Clock | {datetime.now().strftime('%m-%d %H:%M')}"]
+            # 💰 现价
+            lines.append("")
+            lines.append(T["price"])
             for s in SYMBOLS:
                 p = self.prices.get(s)
                 if p:
-                    lines.append(f"{NAMES[s]} {p['price']:,.2f}（24h {p['chg_pct']:+.2f}%）")
-            for hz in ("short", "long"):
-                lines.append(f"— 预测·{HZ_LABEL[hz]} —")
+                    lines.append(f"• {NAMES[s]}: ${p['price']:,.2f}（24h {p['chg_pct']:+.2f}%）")
+
+            # 🚨 异动与突发新闻（15m 涨跌幅 > ±ALERT_MOVE_PCT 或近期高严重度新闻）
+            alerts = []
+            for s in SYMBOLS:
+                p = self.prices.get(s)
+                if not p or not p.get("bars") or len(p["bars"]) < 16:
+                    continue
+                move = (p["bars"][-1][3] / p["bars"][-16][3] - 1) * 100 if p["bars"][-16][3] else 0.0
+                if abs(move) >= ALERT_MOVE_PCT:
+                    alerts.append(T["spike"].format(NAMES[s], T["up"] if move > 0 else T["down"], move))
+            for n in sorted(self.news.items, key=lambda z: -z["ts"]):
+                if time.time() - n["ts"] > 6 * 3600:
+                    continue
+                if n["sev"] == "高" and set(n["tags"]) & {"BTC", "ETH"}:
+                    alerts.append(T["news"].format(n["title"]))
+                    break
+            lines.append("")
+            lines.append(T["alert_hdr"])
+            if alerts:
+                lines.extend(alerts)
+            else:
+                lines.append(T["calm"])
+
+            # ⏱ 未来 1 小时 & 📅 未来 15 天
+            for hz, header in (("short", T["h1"]), ("long", T["h15"])):
+                lines.append("")
+                lines.append(header)
                 for n in ("BTC", "ETH"):
                     v = self.pred.get(f"{n}_{hz}")
                     if v:
                         cr = credibility(self.models[v["k"]].st_wf())
-                        lines.append(f"{n} {dir_label(v['dir'])} {max(v['p'], 1 - v['p']) * 100:.0f}%｜预期{v['mu'] * 100:+.2f}%"
-                                     f"｜区间[{v['q10'] * 100:+.1f}%,{v['q90'] * 100:+.1f}%]｜可信度{cr['text'].split('：')[0]}")
-            ps = []
-            for k in KEYS:
-                p = self.pos[k]
-                pr = (self.prices.get(p["sym"]) or {}).get("price", p["entry"])
-                if p["side"]:
-                    ps.append(f"{k.replace('_short', '短').replace('_long', '长')} {'多' if p['side'] > 0 else '空'} {p['side'] * p['qty'] * (pr - p['entry']):+.1f}U")
-                else:
-                    ps.append(f"{k.replace('_short', '短').replace('_long', '长')} 空仓")
-            lines.append("仓位：" + "｜".join(ps))
+                        conf = confs.get(cr["level"], ("⚠️ 低信度" if zh else "⚠️ Low"))
+                        lines.append(
+                            f"• {n}：{dirs[v['dir']]} ({max(v['p'], 1 - v['p']) * 100:.0f}%)"
+                            f"｜{'预期' if zh else 'exp'} {v['mu'] * 100:+.2f}%"
+                            f"｜{'区间' if zh else 'range'} [{v['q10'] * 100:+.1f}%, {v['q90'] * 100:+.1f}%]"
+                            f"｜{conf}")
+
+            # 💡 风控提示
+            risk = self._risk_note(zh)
+            if risk:
+                lines.append(T["risk"].format(risk))
+
+            # 📦 当前仓位
+            lines.append("")
+            pos_lines, total = self._position_lines(zh)
+            lines.append(T["pos"].format(T["profit"], total))
+            lines.extend(pos_lines)
+            # 🐋 巨鲸动向
+            lines.append("")
+            lines.append(self.whale.format_digest(zh))
             return "\n".join(lines)
+
+    def _on_whale_event(self, event: dict) -> None:
+        """巨鲸异动（非定时汇报时段）：实时电报推送。"""
+        try:
+            self.notify.send(format_event(event))
+        except Exception:
+            pass
+
+    def _risk_note(self, zh: bool = True) -> str | None:
+        """全线低信度 或 短长线方向冲突时，返回一行风控建议；否则 None。"""
+        levels, dirs = [], {}
+        for hz in ("short", "long"):
+            for n in ("BTC", "ETH"):
+                v = self.pred.get(f"{n}_{hz}")
+                if not v:
+                    continue
+                levels.append(credibility(self.models[v["k"]].st_wf())["level"])
+                dirs.setdefault(hz, {})[n] = v["dir"]
+        if levels and all(l == "low" for l in levels):
+            return ("当前全线低信度，建议轻仓观望，避免重仓追单。"
+                    if zh else "All horizons low-confidence; consider light positions, avoid heavy chasing.")
+        for n in ("BTC", "ETH"):
+            s, l = dirs.get("short", {}).get(n), dirs.get("long", {}).get(n)
+            if s is not None and l is not None and s != 0 and l != 0 and s != l:
+                return (f"{n} 短线与长线方向冲突，建议降低该标的仓位、等待信号一致。"
+                        if zh else f"{n} short/long signals conflict; reduce exposure and wait for alignment.")
+        return None
+
+    def _position_lines(self, zh: bool = True) -> tuple[list[str], float]:
+        """按短线/长线分行汇总各币种仓位方向与盈亏，附阈值标签；返回(行列表, 总盈亏)。"""
+        total = 0.0
+        out = []
+        for hz, label in (("short", "短线" if zh else "Short"), ("long", "长线" if zh else "Long")):
+            segs = []
+            for n in ("BTC", "ETH"):
+                pos = self.pos.get(f"{n}_{hz}")
+                if not pos or not pos["side"]:
+                    segs.append(f"{n} {'空仓' if zh else 'flat'}")
+                    continue
+                pr = (self.prices.get(pos["sym"]) or {}).get("price", pos["entry"])
+                pnl = pos["side"] * pos["qty"] * (pr - pos["entry"])
+                total += pnl
+                tag = ""
+                if pnl <= POS_STOP_LOSS_U:
+                    tag = " ❗触及止损预警" if zh else " ❗stop-loss alert"
+                elif pnl >= POS_TAKE_PROFIT_U:
+                    tag = " 🎯达止盈提醒" if zh else " 🎯take-profit alert"
+                side = ("多" if zh else "L") if pos["side"] > 0 else ("空" if zh else "S")
+                segs.append(f"{n} {side} ({pnl:+.1f}U{tag})")
+            sep = " ｜ " if zh else " | "
+            out.append((f"• {label}：" if zh else f"• {label}: ") + sep.join(segs))
+        return out, total
 
     def news_alerts(self) -> None:
         """BTC/ETH 相关且严重度高或影响分≥30 的新资讯推送；首次运行只登记不推送。"""
@@ -1139,8 +1363,9 @@ class Engine:
             self.seterr("warmup", str(e)[:80])
             log(f"预热失败：{e}")
         self.tick()
-        for fn, name in ((self._news_loop, "news"), (self._cycle_loop, "cycle"), (self._stock_loop, "stocks")):
+        for fn, name in ((self._news_loop, "news"), (self._cycle_loop, "cycle"), (self._stock_loop, "stocks"), (self._digest_loop, "digest")):
             threading.Thread(target=fn, daemon=True, name=name).start()
+        self.whale.start()   # 巨鲸监控后台线程
         while not self.stop_flag:
             try:
                 self.tick()
@@ -1202,6 +1427,7 @@ class Engine:
                 "ts": time.time(), "status": self.status, "prices": prices, "positions": positions, "preds": preds,
                 "news": {"items": self.news.items[:30], "highlights": self.news.highlights(), "sources": self.news.status},
                 "stocks": {"list": STOCKS, "q": self.stock_q}, "telegram": self.notify.status(),
+                "whale": self.whale.get_snapshot(),
                 "config": {"strict": STRICT, "cost_rt": COST_RT, "capital": CAPITAL, "edge_min": EDGE_MIN,
                            "cycle": CYCLE_SEC, "next_cycle": self.status.get("last_cycle", 0) + CYCLE_SEC}})
 
@@ -1332,6 +1558,9 @@ select,.btn{border:1px solid var(--bd);background:var(--card);color:var(--fg);bo
   <div class="stats" id="stats"></div>
  </div>
  <div class="two" id="pcards"></div>
+ <div class="card"><h2>🐋 巨鲸动向追踪（Hyperliquid）<span class="sub" id="whsum"></span></h2>
+  <div class="scroll"><table id="wpos"></table></div>
+  <div class="sub" id="wtl"></div></div>
  <div class="card news"><h2>金融资讯 <span class="seg" id="nf"></span></h2><div id="hl"></div><div id="news"></div><div class="sub" id="src"></div></div>
 </div>
 
@@ -1478,6 +1707,16 @@ function renderMarket(){const st=S.state;if(!st)return;$('#pair').textContent=NA
 
 /* ---------- 仓位页 ---------- */
 function countdown(ms){if(!ms)return '—';const s=Math.max(0,(ms-Date.now())/1000),d=Math.floor(s/86400),hh=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);return d?d+'天'+hh+'时':hh?hh+'时'+m+'分':m+'分'}
+function renderWhale(){const st=S.state;if(!st)return;const w=st.whale||{},box=$('#wpos'),sum=$('#whsum'),tl=$('#wtl');if(!w.ok||!(w.positions||[]).length){sum.textContent='数据获取中…';box.replaceChildren();tl.textContent='';return}
+ sum.textContent='账户价值 $'+fmt(w.account_value,0)+' · 保证金 $'+fmt(w.margin_used,0)+' · 更新 '+tm((w.ts||0)*1000);
+ const rows=[h('tr',{},h('th',{},'币种'),h('th',{},'方向'),h('th',{},'杠杆'),h('th',{},'仓位规模'),h('th',{},'开仓/均价'),h('th',{},'开仓时间'),h('th',{},'浮盈'))];
+ (w.positions||[]).forEach(p=>{const px=p.open_avg_px||p.entry_px;rows.push(h('tr',{},
+   h('td',{},h('b',{},p.coin)),h('td',{class:p.side==='多'?'up':'dn'},p.side),h('td',{},(p.leverage||'-')+'x'),
+   h('td',{},fmt(Math.abs(p.szi),4)+' ≈$'+fmt(p.notional,0)),h('td',{},fmt(px)),
+   h('td',{class:'sub'},p.open_ms?tm(p.open_ms):'—'),h('td',{class:p.upnl>=0?'up':'dn'},sg(p.upnl)+'$')))});
+ box.replaceChildren(...rows);
+ tl.textContent='持仓异动（新开/平仓/方向反转/增减仓）会实时推送到电报。';
+}
 async function renderPos(){const st=S.state;if(!st)return;const P=st.positions,eq=P.reduce((a,p)=>a+p.equity,0),up=P.reduce((a,p)=>a+p.upnl,0),re=P.reduce((a,p)=>a+p.realized,0);
  $('#psum').replaceChildren(h('span',{},'总权益'),h('b',{},fmt(eq)+' / '+fmt(st.config.capital*4,0)+' U'),h('span',{},'相对本金'),h('b',{class:cls(eq-st.config.capital*4)},sg(eq-st.config.capital*4)+' U'),h('span',{},'浮动盈亏'),h('b',{class:cls(up)},sg(up)+' U'),h('span',{},'已实现（含成本）'),h('b',{class:cls(re)},sg(re)+' U'),
   h('span',{},'成本模型'),h('span',{},'往返 '+fmt(st.config.cost_rt*100,2)+'%，'+(st.config.strict?'严格模式（预期收益低于成本不开仓）':'主动模式（信号达标即开仓，成本照计）')));
@@ -1530,7 +1769,7 @@ function warn(t){const w=$('#warn');w.textContent=t;w.style.display=t?'block':'n
 function renderTop(){const st=S.state;if(!st)return;const errs=Object.entries(st.status.errors||{}).map(([k,v])=>k+': '+v);warn(errs.length?'注意：'+errs.join('；'):'');
  $('#cPhase').textContent=st.status.phase+(st.status.last_cycle?' · 预测 '+tm(st.status.last_cycle*1000):'');
  const t=st.telegram,c=$('#cTg');c.className='chip '+(t.enabled&&!t.err?'ok':t.enabled?'bad':'');c.textContent=t.enabled?(t.err?'电报异常':'电报已连接'):'电报未配置'}
-async function poll(){try{S.state=await api('/api/state');renderTop();const v=(location.hash||'#market').slice(1);renderMarket();if(v==='pos')renderPos();if(v==='stock')renderStocks()}catch(e){warn('状态获取失败：'+e.message)}}
+async function poll(){try{S.state=await api('/api/state');renderTop();renderWhale();const v=(location.hash||'#market').slice(1);renderMarket();if(v==='pos')renderPos();if(v==='stock')renderStocks()}catch(e){warn('状态获取失败：'+e.message)}}
 async function whoami(){try{const w=await api('/api/whoami');const c=$('#cAcc');c.textContent=w.mode==='tailscale'?'Tailscale'+(w.user?' · '+w.user.split('@')[0]:''):'本机';c.className='chip ok'}catch(e){$('#cAcc').textContent='连接异常';$('#cAcc').className='chip bad'}}
 async function ping(){const c=$('#cAcc'),t0=performance.now();try{const r=await fetch('/api/ping',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({t:Date.now()})}),j=await r.json();if(!r.ok)throw new Error(j.error||r.status);
  c.textContent=(j.mode==='tailscale'?'Tailscale':'本机')+' ✓ '+Math.round(performance.now()-t0)+'ms'}catch(e){c.textContent='测试失败：'+e.message;c.className='chip bad'}}
@@ -1735,6 +1974,8 @@ class Handler(BaseHTTPRequestHandler):
                                         "server_ts": time.time()})
             if u.path == "/api/state":
                 return self._json(200, eng.snapshot())
+            if u.path == "/api/whale":
+                return self._json(200, eng.whale.get_snapshot())
             if u.path == "/api/klines":
                 sym, rng = q.get("symbol", "BTCUSDT"), q.get("range", "24h")
                 if sym not in SYMBOLS or rng not in RANGES:
@@ -1853,7 +2094,7 @@ class _StubEngine:
 def selftest() -> int:
     """离线自测：用与 Tailscale Serve 相同的请求头模拟代理，验证访问控制、POST、静态资源。不联网。"""
     R = _Results()
-    TS = "julian-vostro-13-5310.tailef7f46.ts.net"
+    TS = "demo-host.example-tailnet.ts.net"   # 自测用占位域名
     acc = Access({TS})
     Handler.engine, Handler.access = _StubEngine(), acc
     srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)

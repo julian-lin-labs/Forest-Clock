@@ -3,12 +3,12 @@ Forest Clock V1.1-A 命令行入口：生成结构化建议卡 → 记入本地�
 
 用法示例：
     # 生成双周期建议卡并记账（可指定历史 --as-of 做回溯）
-    python -m run_advisor advise --symbol BTCUSDT --data-root /home/julian/forest-clock/data/ingest \
+    python -m run_advisor advise --symbol BTCUSDT --data-root data/ingest \
         --as-of 2026-12-04T12:00:00Z --format text
 
     # 用晚于建议时点的真实历史价格做自动对账
     python -m run_advisor settle --advice-id adv_xxxxxxxxxxxx --symbol ETHUSDT \
-        --data-root /home/julian/forest-clock/data/ingest --settle-at 2026-12-06T06:40:00Z
+        --data-root data/ingest --settle-at 2026-12-06T06:40:00Z
 
     # 查看账本记录
     python -m run_advisor ledger --status settled --limit 20

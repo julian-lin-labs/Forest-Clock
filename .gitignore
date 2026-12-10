@@ -1,4 +1,4 @@
-# ===== TradingBox .gitignore =====
+# ===== Forest Clock .gitignore =====
 # 严格排除数据、密钥、环境与缓存文件（基线 0.0 合规要求）
 
 # 数据目录（不入库）
