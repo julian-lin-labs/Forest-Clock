@@ -51,6 +51,27 @@ from pathlib import Path
 # 同目录导入巨鲸监控模块（dashboard_server.py 由 systemd 直接执行，无 PYTHONPATH）
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from whale import HyperliquidWhale, format_event  # noqa: E402
+from chainwatch import ChainWatch, format_chain_event  # noqa: E402
+
+# 链上地址配置（噪音分类）。默认留空——公开版不含任何真实地址。
+# 本地运行经环境变量注入（systemd 服务）：
+#   TB_CHAIN_ETH_ADDRS='{"噪音1":"0x...","噪音1·E":"0x..."}'
+#   TB_CHAIN_BTC_ADDRS='{"噪音1":"bc1q..."}'
+def _env_addrs(name: str) -> dict[str, str]:
+    try:
+        d = json.loads(os.environ.get(name, "") or "{}")
+        return {str(k): str(v) for k, v in d.items()} if isinstance(d, dict) else {}
+    except (ValueError, TypeError):
+        return {}
+
+
+CHAIN_ETH_ADDRS: dict[str, str] = _env_addrs("TB_CHAIN_ETH_ADDRS")
+CHAIN_BTC_ADDRS: dict[str, str] = _env_addrs("TB_CHAIN_BTC_ADDRS")
+CHAIN_POLL_SEC = int(os.environ.get("TB_CHAIN_POLL_SEC", "60"))
+
+# 巨鲸2号：第二个 Hyperliquid 监控地址（与巨鲸1号/TB_WHALE_ADDRESS 独立）
+# 默认留空；本地运行经 TB_WHALE2_ADDRESS 注入，公开版不泄漏。
+WHALE2_ADDRESS = os.environ.get("TB_WHALE2_ADDRESS", "")
 
 # ------------------------------ 配置 ------------------------------
 HOSTS = ["https://data-api.binance.vision"] + (
@@ -60,6 +81,7 @@ SYMBOLS = ("BTCUSDT", "ETHUSDT")
 NAMES = {"BTCUSDT": "BTC", "ETHUSDT": "ETH"}
 KEYS = ("BTC_short", "ETH_short", "BTC_long", "ETH_long")
 STOCKS = [s.strip().upper() for s in os.environ.get("TB_STOCKS", "NVDA,ANT,AAPL,AMZN,SPCX,GOOG,META,TSLA,AMD").split(",") if s.strip()]
+STOCKS_SEED = list(STOCKS)   # 默认关注列表（用户可增删，存 watch_stocks.json）
 CAPITAL = 10_000.0                     # 每个仓位的本金（USDT）
 FEE, SLIP = 0.0005, 0.0001             # 单边手续费、滑点（模拟成本，已计入盈亏）
 COST_RT = 2 * (FEE + SLIP)             # 往返成本
@@ -209,12 +231,65 @@ class Binance:
 
 
 # ------------------------------ 雅虎财经（股票 K 线，非官方公开接口） ------------------------------
+class JsonStore:
+    """极简 JSON 文件存储（线程安全，原子写）。用于「我的持仓」与「关注股票」列表。"""
+
+    def __init__(self, path: Path, default):
+        self.path = path
+        self._default = default
+        self._lock = threading.RLock()
+        self.data = self._read()
+
+    def _read(self):
+        try:
+            return json.loads(self.path.read_text(encoding="utf-8"))
+        except Exception:
+            return json.loads(json.dumps(self._default))  # 深拷贝默认值
+
+    def get(self):
+        with self._lock:
+            return json.loads(json.dumps(self.data))
+
+    def set(self, data) -> None:
+        with self._lock:
+            self.data = data
+            try:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                write_atomic(self.path, json.dumps(data, ensure_ascii=False, indent=2))
+            except Exception:
+                pass
+
+
 class Yahoo:
     def __init__(self) -> None:
         self.lock = threading.Lock()
         self.cache: dict = {}
         self.cool_until = 0.0
         self.last_error = ""
+
+    def search(self, q: str, limit: int = 8) -> list[dict]:
+        """雅虎公开搜索接口：按关键词返回股票候选（代码/名称/交易所）。"""
+        q = (q or "").strip()
+        if not q or len(q) > 40:
+            return []
+        url = ("https://query1.finance.yahoo.com/v1/finance/search?"
+               + urllib.parse.urlencode({"q": q, "quotesCount": limit, "newsCount": 0, "listsCount": 0}))
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) ForestClock"})
+            with urllib.request.urlopen(req, timeout=8) as r:
+                d = json.loads(r.read(2_000_000))
+        except Exception:
+            return []
+        out = []
+        for it in (d.get("quotes") or []):
+            sym = it.get("symbol") or ""
+            if not re.fullmatch(r"[A-Z0-9.\-]{1,10}", sym):
+                continue
+            if it.get("quoteType") not in (None, "EQUITY", "ETF"):
+                continue
+            out.append({"symbol": sym, "name": it.get("shortname") or it.get("longname") or sym,
+                        "exch": it.get("exchDisp") or it.get("exchange") or "", "type": it.get("quoteType") or ""})
+        return out
 
     def chart(self, sym: str, rng: str, ttl: float = 30.0) -> dict:
         if rng not in YRANGES or not re.fullmatch(r"[A-Z0-9.\-]{1,10}", sym):
@@ -554,7 +629,37 @@ def _tokens(t: str) -> set:
 class News:
     def __init__(self) -> None:
         self.items: list[dict] = []
+        self.stock_items: list[dict] = []   # 关注股相关新闻（雅虎）
         self.status: dict = {}
+
+    def refresh_stocks(self, symbols: list[str]) -> None:
+        """拉取关注股相关新闻（雅虎搜索接口的 newsCount）。"""
+        if not symbols:
+            self.stock_items = []
+            return
+        seen, out = set(), []
+        for sym in symbols[:12]:
+            try:
+                url = ("https://query1.finance.yahoo.com/v1/finance/search?"
+                       + urllib.parse.urlencode({"q": sym, "quotesCount": 0, "newsCount": 8, "listsCount": 0}))
+                req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) ForestClock"})
+                with urllib.request.urlopen(req, timeout=8) as r:
+                    d = json.loads(r.read(2_000_000))
+            except Exception:
+                continue
+            for it in (d.get("news") or []):
+                title = (it.get("title") or "").strip()
+                link = it.get("link") or ""
+                if not title or not link.startswith("http"):
+                    continue
+                key = title[:80]
+                if key in seen:
+                    continue
+                seen.add(key)
+                out.append({"title": title[:220], "link": link[:500], "ts": float(it.get("providerPublishTime") or 0),
+                            "publisher": it.get("publisher") or "", "sym": sym, "tags": ["关注股"]})
+        out.sort(key=lambda z: -z["ts"])
+        self.stock_items = out[:40]
 
     def refresh(self) -> None:
         raw = []
@@ -612,11 +717,19 @@ class Notifier:
         self.wq: queue.Queue = queue.Queue(maxsize=200)   # 微信发送队列
         self.eq: queue.Queue = queue.Queue(maxsize=200)   # 邮件发送队列
         self.weixin_target = WEIXIN_TARGET
-        self.email_ok = bool(EMAIL_USER and EMAIL_PASS and EMAIL_TO)
+        # 邮件通道走 Resend（本机 SMTP 出站被阻断）：以 ~/.forest-clock/resend.env 是否有 key 判定
+        _resend_key = ""
+        try:
+            for line in (Path.home() / ".forest-clock" / "resend.env").read_text(encoding="utf-8").splitlines():
+                if line.startswith("RESEND_API_KEY="):
+                    _resend_key = line.split("=", 1)[1].strip()
+        except OSError:
+            _resend_key = ""
+        self.email_ok = bool(_resend_key)
         self.email_to = EMAIL_TO
         self.last_ok, self.last_err = 0.0, "" if self.enabled else "未配置（运行 --setup-telegram）"
         self.wx_last_ok, self.wx_last_err = 0.0, "" if self.weixin_target else "未配置（TB_WEIXIN_TARGET 为空）"
-        self.em_last_ok, self.em_last_err = 0.0, "" if self.email_ok else "未配置（TB_EMAIL_USER/PASS/TO 不全）"
+        self.em_last_ok, self.em_last_err = 0.0, "" if self.email_ok else "未配置（缺 ~/.forest-clock/resend.env RESEND_API_KEY）"
         if self.enabled:
             threading.Thread(target=self._worker, daemon=True, name="telegram").start()
         if self.weixin_target:
@@ -657,23 +770,42 @@ class Notifier:
                 pass
 
     def _email_worker(self) -> None:
-        """邮件通道：SMTP_SSL 直发（发件凭据走环境变量），收件人 TB_EMAIL_TO。"""
+        """邮件通道：经 Resend HTTPS API 发送（本机 SMTP 出站被阻断，不能用）。
+
+        凭据读 ~/.forest-clock/resend.env（RESEND_API_KEY/FROM/TO），绝不进仓库。
+        """
+        import urllib.request as _ur
         while True:
             text = self.eq.get()
+            cfg = {}
+            try:
+                for line in (Path.home() / ".forest-clock" / "resend.env").read_text(encoding="utf-8").splitlines():
+                    if "=" in line and not line.startswith("#"):
+                        k, v = line.split("=", 1)
+                        cfg[k.strip()] = v.strip()
+            except OSError:
+                cfg = {}
+            key = cfg.get("RESEND_API_KEY", "")
+            to = cfg.get("RESEND_TO", "") or self.email_to
+            if not key:
+                self.em_last_err = "未配置（缺 ~/.forest-clock/resend.env RESEND_API_KEY）"
+                time.sleep(1.1)
+                continue
+            body = json.dumps({
+                "from": cfg.get("RESEND_FROM", "onboarding@resend.dev"), "to": [to],
+                "subject": self._email_subject(text), "text": text[:5000],
+            }).encode()
+            req = _ur.Request("https://api.resend.com/emails", data=body, method="POST",
+                              headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json",
+                                       "User-Agent": "ForestClock/1.0 (+dashboard)"})
             for _ in range(3):
                 try:
-                    msg = MIMEText(text, "plain", "utf-8")
-                    msg["Subject"] = self._email_subject(text)
-                    msg["From"] = formataddr((EMAIL_FROM_NAME, EMAIL_USER))
-                    msg["To"] = self.email_to
-                    with smtplib.SMTP_SSL(EMAIL_HOST, EMAIL_PORT, timeout=30,
-                                          context=ssl.create_default_context()) as s:
-                        s.login(EMAIL_USER, EMAIL_PASS)
-                        s.sendmail(EMAIL_USER, [self.email_to], msg.as_string())
+                    with _ur.urlopen(req, timeout=25) as r:
+                        r.read()
                     self.em_last_ok, self.em_last_err = time.time(), ""
                     break
                 except Exception as e:
-                    self.em_last_err = f"邮件发送失败（{type(e).__name__}: {str(e)[:150]}）"
+                    self.em_last_err = f"Resend 发送失败（{type(e).__name__}: {str(e)[:150]}）"
                     time.sleep(5)
             time.sleep(1.1)
 
@@ -842,10 +974,20 @@ class Engine:
     def __init__(self, dirp: Path, bn: Binance, yh: Yahoo, news: News, notify: Notifier) -> None:
         self.dir, self.bn, self.yh, self.news, self.notify = dirp, bn, yh, news, notify
         self.last_digest_hour = -1   # 上次推送所在小时桶（每整点推一次）
-        # Hyperliquid 巨鲸监控（后台线程采集，异动实时推送）
-        self.whale = HyperliquidWhale(on_event=self._on_whale_event)
         dirp.mkdir(parents=True, exist_ok=True)
+        # Hyperliquid 巨鲸监控（后台线程采集，异动实时推送）
+        self.whale = HyperliquidWhale(on_event=self._on_whale_event, label="巨鲸1号")
+        # 巨鲸2号：第二个 Hyperliquid 地址（独立监控；仅动态实时推送 + 看板展示，不进每小时摘要）
+        self.whale2 = HyperliquidWhale(address=WHALE2_ADDRESS, on_event=self._on_whale_event, label="巨鲸2号")
+        # 链上地址监控（噪音1/噪音2，ETH + BTC），每次变动多渠道推送
+        self.chain = ChainWatch(
+            eth_addrs=CHAIN_ETH_ADDRS, btc_addrs=CHAIN_BTC_ADDRS,
+            db_path=str(dirp / "chain_txs.db"), on_event=self._on_chain_event,
+            poll_sec=CHAIN_POLL_SEC, price_fn=lambda s: float(self.bn.ticker(s)["price"]))
         self.db = DB(dirp / "history.db")
+        # 用户自定义：我的模拟持仓（手动登记）+ 关注的股票列表（可增删）
+        self.mypos = JsonStore(dirp / "my_positions.json", {"rows": []})
+        self.watch = JsonStore(dirp / "watch_stocks.json", {"list": STOCKS_SEED})
         self.lock = threading.RLock()
         self.models = {k: make_ensemble(k.split("_")[1]) for k in KEYS}
         self.pos = {k: new_pos(k) for k in KEYS}
@@ -1249,9 +1391,47 @@ class Engine:
             return "\n".join(lines)
 
     def _on_whale_event(self, event: dict) -> None:
-        """巨鲸异动（非定时汇报时段）：实时电报推送。"""
+        """巨鲸异动（非定时汇报时段）：实时电报 + 邮件推送。"""
+        text = format_event(event)
         try:
-            self.notify.send(format_event(event))
+            self.notify.send(text)   # 电报
+        except Exception:
+            pass
+        self._send_email(text, subject=f"🐋 {event.get('label','巨鲸')}异动 · {event.get('kind','')}")
+
+    def _on_chain_event(self, event: dict) -> None:
+        """链上变动（噪音1）：同时发邮件（Resend）+ 电报。"""
+        text = format_chain_event(event, DIGEST_LANG != "en")
+        try:
+            self.notify.send(text)   # 电报
+        except Exception:
+            pass
+        self._send_email(text, subject=f"🔗 链上变动 · {event.get('label','')}")
+
+    def _send_email(self, text: str, subject: str = "Forest Clock 通知") -> None:
+        """经 Resend HTTPS API 发邮件（配置在 ~/.forest-clock/resend.env，不进仓库）。"""
+        import json as _json
+        import urllib.request as _ur
+        cfg = {}
+        try:
+            for line in (Path.home() / ".forest-clock" / "resend.env").read_text(encoding="utf-8").splitlines():
+                if "=" in line and not line.startswith("#"):
+                    k, v = line.split("=", 1)
+                    cfg[k.strip()] = v.strip()
+        except OSError:
+            return
+        key = cfg.get("RESEND_API_KEY", "")
+        if not key:
+            return
+        body = _json.dumps({
+            "from": cfg.get("RESEND_FROM", "onboarding@resend.dev"),
+            "to": [cfg.get("RESEND_TO", "")], "subject": subject, "text": text[:5000],
+        }).encode()
+        req = _ur.Request("https://api.resend.com/emails", data=body, method="POST",
+                          headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json",
+                                   "User-Agent": "ForestClock/1.0 (+dashboard)"})
+        try:
+            _ur.urlopen(req, timeout=20).read()
         except Exception:
             pass
 
@@ -1322,14 +1502,209 @@ class Engine:
         while not self.stop_flag:
             try:
                 self.news.refresh()
+                try:
+                    self.news.refresh_stocks(self.stock_list())
+                except Exception:
+                    pass
                 self.news_alerts()
             except Exception as e:
                 log(f"资讯刷新异常：{type(e).__name__}")
             time.sleep(NEWS_SEC)
 
+    def stock_list(self) -> list[str]:
+        """当前关注股票列表（用户可增删；空则回退默认种子）。"""
+        lst = (self.watch.get() or {}).get("list") or []
+        return [s for s in (x.strip().upper() for x in lst) if s] or list(STOCKS_SEED)
+
+    # ---------- 我的模拟账户（现货 + 合约，独立账户 / 逐仓 / 统一总资产） ----------
+
+    def _px(self, sym: str):
+        try:
+            return float(self.bn.ticker(SYM[sym])["price"])
+        except Exception:
+            return None
+
+    def my_accounts(self) -> dict:
+        """我的模拟账户：现货（只做多）+ 合约（多空 / 逐仓）。
+
+        存储结构（my_positions.json）：
+          {spot:{principal,cash,fee,positions:[]}, futures:{...}, equity_history:[...]}
+        现货：cash↔币；权益 = cash + Σ qty*price。
+        合约（逐仓）：开仓冻结保证金(=名义/杠杆)+手续费；权益 = cash + Σ(保证金 + 未实现盈亏)。
+        总资产 = 现货权益 + 合约权益（统一钱包）。
+        返回：{spot:{...}, futures:{...}, wallet:{spot_eq,fut_eq,total,principal,...}, history:[...]}
+        """
+        data = self.mypos.get() or {}
+        hist = data.get("equity_history") or []
+        out = {"history": hist[-720:]}
+        wallet = {"principal": 0.0, "equity": 0.0, "pnl": 0.0, "pnl_pct": None}
+        for acct in ("spot", "futures"):
+            a = data.get(acct) or {}
+            principal = float(a.get("principal") or 0)
+            cash = float(a.get("cash") or 0)
+            fee = float(a.get("fee") if a.get("fee") is not None else 0.0005)
+            positions, pos_val, upnl, tot_margin = [], 0.0, 0.0, 0.0
+            for p in (a.get("positions") or []):
+                try:
+                    sym = str(p.get("sym", "")).upper()
+                    if sym not in ("BTC", "ETH"):
+                        continue
+                    side = 1 if int(p.get("side", 1)) >= 0 else -1
+                    qty = float(p.get("qty") or 0)
+                    entry = float(p.get("entry") or 0)
+                    lev = float(p.get("leverage") or 1)
+                    margin = float(p.get("margin") or 0)
+                    if qty <= 0 or entry <= 0:
+                        continue
+                except (TypeError, ValueError):
+                    continue
+                price = self._px(sym)
+                if acct == "spot":
+                    value = qty * price if price else qty * entry
+                    u = (price - entry) * qty if price else 0.0
+                    pos_val += value
+                    upnl += u
+                    positions.append({"id": p.get("id"), "sym": sym, "side": 1, "qty": qty, "entry": entry,
+                                      "price": price, "leverage": 1, "margin": value, "value": value,
+                                      "pnl": u, "pnl_pct": ((price / entry - 1) * 100 if price and entry else None),
+                                      "liq": None, "ts": p.get("ts", 0)})
+                else:
+                    margin = margin or (qty * entry / max(lev, 1))
+                    u = (price - entry) * qty * side if price else 0.0
+                    upnl += u
+                    tot_margin += margin
+                    liq = None
+                    if price and lev > 1:
+                        liq = entry * (1 - 1 / lev) if side > 0 else entry * (1 + 1 / lev)
+                    positions.append({"id": p.get("id"), "sym": sym, "side": side, "qty": qty, "entry": entry,
+                                      "price": price, "leverage": lev, "margin": margin, "value": qty * (price or entry),
+                                      "pnl": u, "pnl_pct": (u / margin * 100 if margin else None),
+                                      "liq": liq, "ts": p.get("ts", 0)})
+            if acct == "spot":
+                equity = cash + pos_val
+            else:
+                equity = cash + tot_margin + upnl
+            pnl = equity - principal
+            out[acct] = {"principal": principal, "cash": cash, "fee": fee, "equity": equity,
+                         "pnl": pnl, "pnl_pct": (pnl / principal * 100 if principal else None),
+                         "positions": positions, "upnl": upnl, "margin": tot_margin, "pos_value": pos_val}
+            wallet["principal"] += principal
+            wallet["equity"] += equity
+        wallet["pnl"] = wallet["equity"] - wallet["principal"]
+        wallet["pnl_pct"] = (wallet["pnl"] / wallet["principal"] * 100) if wallet["principal"] else None
+        out["wallet"] = wallet
+        return out
+
+    def account_trade(self, body: dict) -> dict:
+        """现货/合约的买入卖出/开平仓。见 _account_apply 的口径说明。"""
+        acct = body.get("account")
+        action = body.get("op") or body.get("action")
+        if acct not in ("spot", "futures"):
+            return {"error": "账户类型须为 spot / futures"}
+        data = self.mypos.get() or {}
+        data.setdefault("spot", {"principal": 0.0, "cash": 0.0, "fee": 0.0005, "positions": []})
+        data.setdefault("futures", {"principal": 0.0, "cash": 0.0, "fee": 0.0005, "positions": []})
+        data.setdefault("equity_history", [])
+        a = data[acct]
+        # 参数
+        try:
+            sym = str(body.get("sym", "")).upper()
+            if sym not in ("BTC", "ETH"):
+                return {"error": "仅支持 BTC / ETH"}
+            qty = float(body.get("qty") or 0)
+            price = float(body.get("price") or 0) or (self._px(sym) or 0)
+            side = 1 if int(body.get("side", 1)) >= 0 else -1
+            lev = float(body.get("leverage") or 1)
+            fee_rate = float(body.get("fee") if body.get("fee") is not None else a.get("fee", 0.0005))
+        except (TypeError, ValueError):
+            return {"error": "参数格式错误"}
+        if qty <= 0 or price <= 0:
+            return {"error": "数量与价格必须为正"}
+        if acct == "spot":
+            side = 1                      # 现货只做多
+            lev = 1
+        lev = max(1.0, min(lev, 125.0))
+        notional = qty * price
+        fee = notional * max(0.0, fee_rate)
+
+        if action == "buy" or (acct == "futures" and action == "open"):
+            need = notional if acct == "spot" else (notional / lev)
+            if need + fee > a["cash"] + 1e-9:
+                return {"error": f"可用资金不足（需 {need + fee:,.2f}，可用 {a.get('cash', 0):,.2f}）"}
+            a["cash"] -= (need + fee)
+            a["positions"].append({"id": os.urandom(6).hex(), "sym": sym,
+                                   "side": (1 if acct == "spot" else side), "qty": qty, "entry": price,
+                                   "leverage": lev, "margin": (qty * price if acct == "spot" else notional / lev),
+                                   "ts": time.time()})
+        elif action == "sell" or (acct == "futures" and action == "close"):
+            pid = body.get("id")
+            pos = next((p for p in a["positions"] if p.get("id") == pid), None)
+            if pos is None:
+                return {"error": "找不到该持仓"}
+            entry = float(pos.get("entry") or 0)
+            p_side = 1 if acct == "spot" else (1 if int(pos.get("side", 1)) >= 0 else -1)
+            close_qty = min(qty, float(pos.get("qty") or 0))
+            fee_close = close_qty * price * max(0.0, fee_rate)
+            if acct == "spot":
+                a["cash"] += close_qty * price - fee_close
+            else:
+                margin = float(pos.get("margin") or 0)
+                pnl = (price - entry) * close_qty * p_side - fee_close
+                ret_margin = margin * (close_qty / float(pos.get("qty") or 1))
+                a["cash"] += ret_margin + pnl
+            pos["qty"] = float(pos.get("qty") or 0) - close_qty
+            if pos["qty"] <= 1e-12:
+                a["positions"] = [p for p in a["positions"] if p.get("id") != pid]
+        else:
+            return {"error": "action 须为 buy/sell（现货）或 open/close（合约）"}
+        a["fee"] = fee_rate
+        self.mypos.set(data)
+        return {"ok": True}
+
+    def account_reset(self, body: dict) -> dict:
+        """重置某账户的本金与持仓（本金填 0 则清空该账户）。"""
+        acct = body.get("account")
+        if acct not in ("spot", "futures"):
+            return {"error": "账户类型须为 spot / futures"}
+        try:
+            principal = float(body.get("principal") or 0)
+        except (TypeError, ValueError):
+            return {"error": "本金格式错误"}
+        data = self.mypos.get() or {}
+        data.setdefault("equity_history", [])
+        data[acct] = {"principal": max(0.0, principal), "cash": max(0.0, principal),
+                      "fee": float(body.get("fee") if body.get("fee") is not None else 0.0005),
+                      "positions": []}
+        self.mypos.set(data)
+        return {"ok": True}
+
+    def _equity_loop(self) -> None:
+        """后台每 60s 记录一次总资产快照（供总资产曲线）。"""
+        while not self.stop_flag:
+            try:
+                self.snapshot_equity()
+            except Exception:
+                pass
+            time.sleep(60)
+
+    def snapshot_equity(self) -> None:
+        """后台定时记录总资产快照（供总资产曲线）。仅在账户有本金时记录。"""
+        acc = self.my_accounts()
+        w = acc["wallet"]
+        if not (w["principal"] > 0):
+            return
+        data = self.mypos.get() or {}
+        hist = data.get("equity_history") or []
+        now = time.time()
+        if hist and now - hist[-1].get("ts", 0) < 55:
+            return
+        hist.append({"ts": now, "spot": acc["spot"]["equity"], "futures": acc["futures"]["equity"], "total": w["equity"]})
+        data["equity_history"] = hist[-2000:]
+        self.mypos.set(data)
+
     def _stock_loop(self) -> None:
         while not self.stop_flag:
-            for s in STOCKS:
+            for s in self.stock_list():
                 try:
                     d = self.yh.chart(s, "1d", ttl=45)
                     price, prev = d["price"], d["prev"]
@@ -1365,7 +1740,10 @@ class Engine:
         self.tick()
         for fn, name in ((self._news_loop, "news"), (self._cycle_loop, "cycle"), (self._stock_loop, "stocks"), (self._digest_loop, "digest")):
             threading.Thread(target=fn, daemon=True, name=name).start()
-        self.whale.start()   # 巨鲸监控后台线程
+        threading.Thread(target=self._equity_loop, daemon=True, name="equity").start()
+        self.whale.start()   # 巨鲸1号监控后台线程
+        self.whale2.start()  # 巨鲸2号监控后台线程
+        self.chain.start()   # 链上地址监控后台线程
         while not self.stop_flag:
             try:
                 self.tick()
@@ -1425,9 +1803,13 @@ class Engine:
                 preds[k] = base
             return clean({
                 "ts": time.time(), "status": self.status, "prices": prices, "positions": positions, "preds": preds,
-                "news": {"items": self.news.items[:30], "highlights": self.news.highlights(), "sources": self.news.status},
-                "stocks": {"list": STOCKS, "q": self.stock_q}, "telegram": self.notify.status(),
+                "news": {"items": self.news.items[:30], "stock_items": self.news.stock_items[:30],
+                         "highlights": self.news.highlights(), "sources": self.news.status},
+                "stocks": {"list": self.stock_list(), "q": self.stock_q}, "telegram": self.notify.status(),
+                "myacct": self.my_accounts(),
                 "whale": self.whale.get_snapshot(),
+                "whale2": self.whale2.get_snapshot(),
+                "chain": {"recent": self.chain.recent(30), "pnl": self.chain.pnl_summary()},
                 "config": {"strict": STRICT, "cost_rt": COST_RT, "capital": CAPITAL, "edge_min": EDGE_MIN,
                            "cycle": CYCLE_SEC, "next_cycle": self.status.get("last_cycle", 0) + CYCLE_SEC}})
 
@@ -1535,6 +1917,16 @@ select,.btn{border:1px solid var(--bd);background:var(--card);color:var(--fg);bo
 .sg{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}.sc{border:1px solid var(--bd);border-radius:12px;padding:10px;cursor:pointer;background:var(--card)}.sc.on{border-color:var(--ac);box-shadow:0 0 0 1px var(--ac)}
 .sc b{font-size:15px}.sc svg{width:100%;height:34px;display:block;margin-top:4px}
 .bnav{display:none}
+.inp{border:1px solid var(--bd);background:var(--card);color:var(--fg);border-radius:8px;padding:6px 9px;font:inherit;min-width:0}
+#tSym,#tSide{border:1px solid var(--bd);background:var(--card);color:var(--fg);border-radius:8px;padding:6px 9px;font:inherit}
+#tQty{flex:1 1 90px;min-width:80px}
+#eqcv{width:100%;display:block}
+@media(max-width:820px){
+ .pos .kv{grid-template-columns:auto 1fr}.p{padding:10px}
+ .card{padding:12px}}
+table td,table th{padding:6px 7px}
+.sres{margin:8px 0}.sres .r{display:flex;gap:8px;align-items:baseline;padding:5px 0;border-top:1px solid var(--bd);font-size:13px}
+.sres .r:first-child{border-top:0}.sres .r b{min-width:56px}.sres .r .sp{flex:1}
 .view{display:none}.view.on{display:block}
 @media(max-width:820px){.two,.three{grid-template-columns:1fr}.price{font-size:32px}canvas{height:300px}.nav{display:none}.wrap{padding:10px}.hdr{padding:8px 10px}
  .bnav{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:6;background:var(--card);border-top:1px solid var(--bd);padding-bottom:env(safe-area-inset-bottom)}
@@ -1542,55 +1934,92 @@ select,.btn{border:1px solid var(--bd);background:var(--card);color:var(--fg);bo
 </style></head><body>
 <div class="hdr"><span class="brand">Forest Clock · 森林时钟</span>
  <div class="nav" id="nav"></div>
- <div class="chips"><span class="chip" id="cPhase">启动中</span><span class="chip" id="cTg"></span><span class="chip" id="cAcc" style="cursor:pointer" title="点击测试连接">连接…</span></div></div>
+ <div class="chips"><button class="btn" id="refresh" title="手动拉取最新行情/巨鲸/链上数据">⟳ 刷新</button><span class="chip" id="cPhase">启动中</span><span class="chip" id="cTg"></span><span class="chip" id="cAcc" style="cursor:pointer" title="点击测试连接">连接…</span></div></div>
 <div class="wrap">
 <div class="warn" id="warn" style="display:none"></div>
 
 <div class="view" id="v-market">
- <div class="card">
-  <div class="row" style="margin-top:0"><div class="seg" id="tabs"></div><span class="sp"></span><span class="sub" id="asof"></span></div>
-  <div class="sub" id="pair"></div>
-  <div><span class="price" id="px">—</span> <span class="sub">USDT</span> <b id="chg"></b></div>
-  <div class="row"><div class="seg" id="rng"></div><span class="sp"></span><div class="seg" id="sty"></div></div>
-  <div class="row" style="margin-top:0"><span class="sub">预测线：</span><div class="seg" id="fcs"></div><span class="sp"></span><div class="seg" id="mks"></div></div>
-  <canvas id="cv"></canvas>
-  <div class="sub" id="note"></div>
-  <div class="stats" id="stats"></div>
+ <div class="card" style="padding-bottom:8px">
+  <div class="row" style="margin-top:0"><div class="seg" id="mtop"></div><span class="sp"></span><span class="sub" id="asof"></span></div>
  </div>
- <div class="two" id="pcards"></div>
- <div class="card"><h2>🐋 巨鲸动向追踪（Hyperliquid）<span class="sub" id="whsum"></span></h2>
-  <div class="scroll"><table id="wpos"></table></div>
-  <div class="sub" id="wtl"></div></div>
- <div class="card news"><h2>金融资讯 <span class="seg" id="nf"></span></h2><div id="hl"></div><div id="news"></div><div class="sub" id="src"></div></div>
+ <div id="mkt-coin" style="display:none">
+  <div class="card">
+   <div class="sub" id="pair"></div>
+   <div><span class="price" id="px">—</span> <span class="sub">USDT</span> <b id="chg"></b></div>
+   <div class="row"><div class="seg" id="rng"></div><span class="sp"></span><div class="seg" id="sty"></div></div>
+   <div class="row" style="margin-top:0"><span class="sub">预测线：</span><div class="seg" id="fcs"></div><span class="sp"></span><div class="seg" id="mks"></div></div>
+   <canvas id="cv"></canvas>
+   <div class="sub" id="note"></div>
+   <div class="stats" id="stats"></div>
+  </div>
+  <div class="two" id="pcards"></div>
+ </div>
+ <div id="mkt-stock" style="display:none">
+  <div class="card"><h2>股票 <span class="sub">雅虎财经公开行情，仅看 K 线（美股交易时段外图是静止的）</span></h2>
+   <div class="row" style="margin-top:0"><input id="sq" class="inp" placeholder="搜索代码或名称，如 NVDA / 特斯拉" autocomplete="off">
+    <button class="btn" id="sgo">搜索</button><span class="sp"></span><span class="sub" id="smk"></span></div>
+   <div id="sres" class="sres"></div>
+   <div class="sg" id="sg"></div></div>
+  <div class="card">
+   <div><b id="snm" style="font-size:22px">—</b> <span class="price" id="spx" style="font-size:30px">—</span> <b id="schg"></b>
+    <button class="btn" id="sdel" style="margin-left:8px">移除关注</button></div>
+   <div class="row"><div class="seg" id="srng"></div><span class="sp"></span><div class="seg" id="ssty"></div></div>
+   <canvas id="cv2"></canvas>
+  </div>
+ </div>
+ <div class="card"><h2>📡 监控（巨鲸 / 链上）<span class="sub" id="monsum"></span></h2>
+  <div class="seg" id="montab" style="margin-bottom:8px"></div>
+  <div id="mon-whale">
+   <div class="sub" id="whsum" style="margin-bottom:4px;"></div>
+   <div class="scroll"><table id="wpos"></table></div>
+   <div class="sub" id="wtl"></div>
+   <div class="sub" style="margin-top:8px;" id="wh2sum"></div>
+   <div class="scroll"><table id="w2pos"></table></div>
+   <div class="sub" id="w2tl"></div>
+  </div>
+  <div id="mon-chain" style="display:none">
+   <div class="sub" id="chsum" style="margin-bottom:4px;"></div>
+   <div class="scroll"><table id="chpnl"></table></div>
+   <div class="sub" style="margin:8px 0 4px;">最近变动</div>
+   <div class="scroll" style="max-height:260px;"><table id="chtx"></table></div>
+   <div class="sub" id="chrl"></div>
+  </div>
+ </div>
 </div>
 
 <div class="view" id="v-pos">
+ <div class="card"><h2>💼 我的模拟账户<span class="sub">现货 + 合约（独立账户 / 逐仓），统一总资产</span></h2>
+  <div class="kv" id="wallet"></div>
+  <div class="seg" id="accttab" style="margin:10px 0"></div>
+  <div id="acct-body"></div>
+  <div class="sub" style="margin:6px 0 2px">总资产曲线（后台每分钟记录）</div>
+  <canvas id="eqcv" style="height:180px"></canvas>
+  <div class="sub" id="myerr" style="color:var(--dn)"></div></div>
  <div class="card"><h2>总览</h2><div class="kv" id="psum"></div></div>
- <div class="card"><h2>四个模拟仓位（每个本金 10,000 USDT，仅模拟）</h2><div class="pos" id="pos"></div></div>
- <div class="card"><h2>最近成交</h2><div class="scroll"><table id="trades"></table></div></div>
+ <div class="card"><h2>软件模拟仓（4 笔：BTC/ETH × 短线/长线，各本金 10,000 USDT，仅模拟）</h2>
+  <div class="seg" id="ptab" style="margin-bottom:10px"></div>
+  <div class="pos" id="pos"></div></div>
+ <div class="card"><button class="btn" id="histtoggle">📜 显示预测历史与回测</button>
+  <span class="sub">（点开才加载，默认隐藏）</span></div>
+ <div id="histwrap" style="display:none">
+  <div class="card"><h2>历史判断存档</h2>
+   <div class="sub" style="margin-bottom:8px">每次预测、到期后的实际结果、对错都会永久存进本机数据库（history.db），可导出 CSV 做后续分析。</div>
+   <div class="row"><select id="hk"></select><select id="hs"><option value="all">全部状态</option><option value="resolved">已核对</option><option value="open">待核对</option></select>
+    <select id="hh"><option value="all">对错不限</option><option value="1">只看判断对的</option><option value="0">只看判断错的</option></select>
+    <span class="sp"></span><a class="btn" href="/api/export?table=predictions">导出预测 CSV</a><a class="btn" href="/api/export?table=trades">导出交易 CSV</a><a class="btn" href="/api/export?table=equity">导出权益 CSV</a></div>
+   <div class="scroll"><table id="hsum"></table></div><div class="sub" id="hwf" style="margin-top:6px"></div>
+  </div>
+  <div class="two"><div class="card"><h2>滚动命中率（最近 100 条）<span class="sub" id="hrk"></span></h2><canvas id="cvr" style="height:200px"></canvas></div>
+   <div class="card"><h2>四个仓位权益曲线</h2><canvas id="cve" style="height:200px"></canvas><div class="sub" id="hleg"></div></div></div>
+  <div class="card"><h2>校准：预测概率 vs 实际上涨比例 <span class="sub" id="hck"></span></h2><div class="scroll"><table id="hcal"></table></div></div>
+  <div class="card"><h2>判断记录</h2><div class="scroll"><table id="hp"></table></div><div class="row"><button class="btn" id="more">加载更多</button></div></div>
+ </div>
+ <div class="card"><h2>最近成交<span class="sub" id="trsum"></span></h2><div class="scroll"><table id="trades"></table></div>
+  <div class="row" style="margin-bottom:0"><button class="btn" id="trmore">显示全部</button></div></div>
 </div>
 
-<div class="view" id="v-hist">
- <div class="card"><h2>历史判断存档</h2>
-  <div class="sub" style="margin-bottom:8px">每次预测、到期后的实际结果、对错都会永久存进本机数据库（history.db），可导出 CSV 做后续分析。</div>
-  <div class="row"><select id="hk"></select><select id="hs"><option value="all">全部状态</option><option value="resolved">已核对</option><option value="open">待核对</option></select>
-   <select id="hh"><option value="all">对错不限</option><option value="1">只看判断对的</option><option value="0">只看判断错的</option></select>
-   <span class="sp"></span><a class="btn" href="/api/export?table=predictions">导出预测 CSV</a><a class="btn" href="/api/export?table=trades">导出交易 CSV</a><a class="btn" href="/api/export?table=equity">导出权益 CSV</a></div>
-  <div class="scroll"><table id="hsum"></table></div><div class="sub" id="hwf" style="margin-top:6px"></div>
- </div>
- <div class="two"><div class="card"><h2>滚动命中率（最近 100 条）<span class="sub" id="hrk"></span></h2><canvas id="cvr" style="height:200px"></canvas></div>
-  <div class="card"><h2>四个仓位权益曲线</h2><canvas id="cve" style="height:200px"></canvas><div class="sub" id="hleg"></div></div></div>
- <div class="card"><h2>校准：预测概率 vs 实际上涨比例 <span class="sub" id="hck"></span></h2><div class="scroll"><table id="hcal"></table></div></div>
- <div class="card"><h2>判断记录</h2><div class="scroll"><table id="hp"></table></div><div class="row"><button class="btn" id="more">加载更多</button></div></div>
-</div>
-
-<div class="view" id="v-stock">
- <div class="card"><h2>股票 <span class="sub">雅虎财经公开行情，仅看 K 线（美股交易时段外图是静止的）</span></h2><div class="sg" id="sg"></div></div>
- <div class="card">
-  <div><b id="snm" style="font-size:22px">—</b> <span class="price" id="spx" style="font-size:30px">—</span> <b id="schg"></b></div>
-  <div class="row"><div class="seg" id="srng"></div><span class="sp"></span><div class="seg" id="ssty"></div></div>
-  <canvas id="cv2"></canvas>
- </div>
+<div class="view" id="v-news">
+ <div class="card news"><h2>金融资讯 <span class="seg" id="nf"></span></h2><div id="hl"></div><div id="news"></div><div class="sub" id="src"></div></div>
 </div>
 </div>
 <div class="bnav" id="bnav"></div>
@@ -1604,7 +2033,7 @@ const pc=(x,d=2)=>x==null||!isFinite(x)?'—':(Math.abs(x)>=1000?sg(x/1000,2)+'K
 const cls=x=>x>=0?'up':'dn';
 const tm=(t,withDate)=>{const d=new Date(t),p=n=>String(n).padStart(2,'0');return (withDate?p(d.getMonth()+1)+'-'+p(d.getDate())+' ':'')+p(d.getHours())+':'+p(d.getMinutes())};
 const api=async u=>{const r=await fetch(u);const j=await r.json();if(!r.ok)throw new Error(j.error||r.status);return j};
-const S={state:null,sym:'BTCUSDT',hist:{k:'all',off:0},sig:{}};
+const S={state:null,sym:'BTCUSDT',hist:{k:'all',off:0},sig:{},mtop:'BTCUSDT',mon:'whale',posTab:'all',hist:false,acctAcct:'spot',acctSig:null};
 const sig=(k,o)=>{const s=JSON.stringify(o);if(S.sig[k]===s)return false;S.sig[k]=s;return true};
 const NAME={BTCUSDT:'Bitcoin',ETHUSDT:'Ethereum'},SHORT={BTCUSDT:'BTC',ETHUSDT:'ETH'};
 const HZN={short:'未来1小时',long:'未来15天'},KEYN={BTC_short:'BTC 短线',ETH_short:'ETH 短线',BTC_long:'BTC 长线',ETH_long:'ETH 长线'};
@@ -1667,16 +2096,25 @@ const mc=new Chart($('#cv'),{mode:'time',sym:'BTCUSDT',range:'24h',url:(c,t)=>`/
 const sc=new Chart($('#cv2'),{mode:'index',sym:'NVDA',range:'1d',url:(c,t)=>`/api/sklines?symbol=${c.sym}&range=${c.range}${t?'&tail='+t:''}`});
 
 /* ---------- 导航 ---------- */
-const VIEWS=[['market','行情','📈'],['pos','仓位','💼'],['hist','历史','🗂'],['stock','股票','🏢']];
-function nav(){const cur=(location.hash||'#market').slice(1);const v=VIEWS.some(x=>x[0]===cur)?cur:'market';
- VIEWS.forEach(x=>$('#v-'+x[0]).classList.toggle('on',x[0]===v));
+const VIEWS=[['market','行情','📈'],['pos','仓位','💼'],['news','新闻','📰']];
+function nav(){const cur=(location.hash||'#market').slice(1);const v=['market','pos','news'].includes(cur)?cur:'market';
+ ['market','pos','news'].forEach(x=>$('#v-'+x).classList.toggle('on',x===v));
  $('#nav').replaceChildren(...VIEWS.map(x=>h('a',{href:'#'+x[0],class:x[0]===v?'on':''},x[1])));
  $('#bnav').replaceChildren(...VIEWS.map(x=>h('a',{href:'#'+x[0],class:x[0]===v?'on':''},h('i',{},x[2]),x[1])));
- if(v==='hist')loadHist(true);if(v==='stock'){sc.load();renderStocks(true)}if(v==='market')mc.draw()}
+ if(v==='market'){setTimeout(()=>{mc.draw();if(S.mtop==='stock')sc.draw()},0)}}
 window.addEventListener('hashchange',nav);
 
 /* ---------- 行情页 ---------- */
-function ctlMarket(){seg($('#tabs'),[['BTCUSDT','BTC'],['ETHUSDT','ETH']],S.sym,k=>{S.sym=k;mc.sym=k;ctlMarket();mc.load();loadStats();renderMarket()});
+function ctlTop(){seg($('#mtop'),[['BTCUSDT','BTC'],['ETHUSDT','ETH'],['stock','股票']],S.mtop,k=>{
+ S.mtop=k;
+ if(k==='BTCUSDT'||k==='ETHUSDT'){S.sym=k;mc.sym=k;mc.load();loadStats()}
+ $('#mkt-coin').style.display=(k==='stock')?'none':'block';
+ $('#mkt-stock').style.display=(k==='stock')?'block':'none';
+ ctlTop();renderMarket();
+ if(k==='stock'){renderStocks(true);setTimeout(()=>sc.draw(),50)}else{setTimeout(()=>mc.draw(),50)}})}
+function ctlMon(){seg($('#montab'),[['whale','🐋 巨鲸'],['chain','🔗 链上地址']],S.mon,k=>{S.mon=k;
+ $('#mon-whale').style.display=k==='whale'?'block':'none';$('#mon-chain').style.display=k==='chain'?'block':'none';ctlMon()})}
+function ctlMarket(){
  seg($('#rng'),RNG,mc.range,k=>{mc.range=k;ctlMarket();mc.load()});seg($('#sty'),[['area','面积'],['candle','K线']],mc.style,k=>{mc.style=k;ctlMarket();mc.draw()});
  seg($('#fcs'),[['auto','自动'],['short','1小时'],['long','15天'],['off','关闭']],mc.fc,k=>{mc.fc=k;ctlMarket();mc.loadMarks();mc.draw()});
  seg($('#mks'),[['on',mc.showMarks?'✓ 显示历史判断':'显示历史判断']],mc.showMarks?'on':'',()=>{mc.showMarks=!mc.showMarks;ctlMarket();mc.loadMarks();mc.draw()})}
@@ -1695,36 +2133,191 @@ function renderCards(){const st=S.state;if(!st)return;if(!sig('cards'+S.sym,[st.
    h('div',{style:'margin:8px 0'},credChip(v.cred),' ',h('span',{class:'chip'},'实时核对 '+(v.live.n?fmt(v.live.hit*100,0)+'%（n='+v.live.n+'，有效≈'+fmt(v.live.neff,0)+'）':'暂无'))),
    h('div',{class:'sub'},'子模型：'+v.members.map(m=>`${m.name} ${fmt(m.p*100,0)}%（权重 ${fmt(m.w*100,0)}%）`).join('；')),
    h('div',{class:'sub'},'历史滚动回测（样本外）：'+(v.oos.n?`命中 ${fmt(v.oos.hit*100,1)}%，95%区间 ${fmt(v.oos.lo*100,0)}–${fmt(v.oos.hi*100,0)}%，n=${v.oos.n}（有效独立样本≈${fmt(v.oos.neff,0)}），Brier技能 ${v.oos.bss==null?'—':sg(v.oos.bss,3)}`:'—')))}))}
-function renderNews(){const st=S.state;if(!st)return;const f=S.nf||'all';if(!sig('news',[st.news,f]))return;seg($('#nf'),[['all','全部'],['BTC','BTC'],['ETH','ETH']],f,k=>{S.nf=k;renderNews()});
- const items=st.news.items.filter(i=>f==='all'||i.tags.includes(f));
+function renderNews(){const st=S.state;if(!st)return;const f=S.nf||'all';const hasStk=(st.news.stock_items||[]).length>0;
+ const opts=[['all','全部'],['BTC','BTC'],['ETH','ETH'],['股票','关注股']];
+ if(!sig('news',[st.news.items,f,hasStk]))return;seg($('#nf'),opts,f,k=>{S.nf=k;renderNews()});
  $('#hl').replaceChildren(h('div',{style:'margin-bottom:6px'},h('b',{},'要点 Highlights'),...st.news.highlights.map(i=>h('div',{},'· '+i.title))));
- $('#news').replaceChildren(...items.map(i=>h('div',{class:'it'},h('div',{},h('span',{class:'t'},tm(i.ts*1000,true)),h('span',{class:'t'},'严重度 '+i.sev),h('span',{class:'t '+cls(i.impact)},'影响分 '+sg(i.impact,0)),...i.tags.map(t=>h('span',{class:'t'},t))),
-  h('a',{href:i.link,target:'_blank',rel:'noopener noreferrer'},i.title),h('div',{class:'sub'},i.src.join(' · ')+(i.n>1?'（'+i.n+' 源）':'')))));
- $('#src').textContent='来源：'+Object.entries(st.news.sources).map(([k,v])=>k+(v.ok?'✓':'✗')).join(' ')+'　影响分为关键词启发式估计，非投资建议'}
+ let items,empty;
+ if(f==='股票'){
+  items=(st.news.stock_items||[]).map(i=>({ts:i.ts,title:i.title,link:i.link,tags:['关注股'].concat(i.sym?[i.sym]:[]),sub:(i.publisher||'')}));
+  empty='暂无关注股新闻（到「行情 → 股票」添加关注后，这里会出现相关新闻）';
+ }else{
+  items=st.news.items.filter(i=>f==='all'||i.tags.includes(f)).map(i=>({ts:i.ts,title:i.title,link:i.link,tags:i.tags,sev:i.sev,impact:i.impact,src:i.src,n:i.n}));
+  empty='暂无新闻';
+ }
+ if(!items.length){$('#news').replaceChildren(h('div',{class:'sub'},empty))}
+ else $('#news').replaceChildren(...items.map(i=>h('div',{class:'it'},h('div',{},
+  h('span',{class:'t'},tm(i.ts*1000,true)),
+  i.sev?h('span',{class:'t'},'严重度 '+i.sev):null,
+  i.impact!=null?h('span',{class:'t '+cls(i.impact)},'影响分 '+sg(i.impact,0)):null,
+  ...(i.tags||[]).map(t=>h('span',{class:'t'},t))),
+  h('a',{href:i.link,target:'_blank',rel:'noopener noreferrer'},i.title),
+  h('div',{class:'sub'},i.src?(i.src.join(' · ')+(i.n>1?'（'+i.n+' 源）':'')):(i.sub||'')))));
+ $('#src').textContent='来源：'+Object.entries(st.news.sources).map(([k,v])=>k+(v.ok?'✓':'✗')).join(' ')+'　加密资讯影响分为关键词启发式估计，非投资建议'}
 function renderMarket(){const st=S.state;if(!st)return;$('#pair').textContent=NAME[S.sym]+' · '+S.sym+' · Binance 公开行情（仅模拟）';
  const p=st.prices[S.sym];if(p){$('#px').textContent=fmt(p.price,p.price<100?3:2);const c=$('#chg');c.className=cls(p.chg);c.textContent=sg(p.chg)+'  '+sg(p.chg_pct)+'%  24h'}
- const o=-new Date().getTimezoneOffset()/60;$('#asof').textContent='As of today at '+tm(Date.now())+' GMT'+(o>=0?'+':'')+o;renderCards();renderNews();mc.draw()}
+ const o=-new Date().getTimezoneOffset()/60;$('#asof').textContent='As of today at '+tm(Date.now())+' GMT'+(o>=0?'+':'')+o;renderCards();if(S.mtop!=='stock')mc.draw();if(S.mtop==='stock')renderStocks()}
 
 /* ---------- 仓位页 ---------- */
 function countdown(ms){if(!ms)return '—';const s=Math.max(0,(ms-Date.now())/1000),d=Math.floor(s/86400),hh=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);return d?d+'天'+hh+'时':hh?hh+'时'+m+'分':m+'分'}
-function renderWhale(){const st=S.state;if(!st)return;const w=st.whale||{},box=$('#wpos'),sum=$('#whsum'),tl=$('#wtl');if(!w.ok||!(w.positions||[]).length){sum.textContent='数据获取中…';box.replaceChildren();tl.textContent='';return}
- sum.textContent='账户价值 $'+fmt(w.account_value,0)+' · 保证金 $'+fmt(w.margin_used,0)+' · 更新 '+tm((w.ts||0)*1000);
+function renderWhale(){const st=S.state;if(!st)return;const w=st.whale||{},box=$('#wpos'),sum=$('#whsum'),tl=$('#wtl');if(!w.ok||!(w.positions||[]).length){sum.textContent='巨鲸1号：数据获取中…';box.replaceChildren();tl.textContent='';return}
+ sum.textContent='🐋 巨鲸1号 · 账户价值 $'+fmt(w.account_value,0)+' · 保证金 $'+fmt(w.margin_used,0)+' · 更新 '+tm((w.ts||0)*1000);
  const rows=[h('tr',{},h('th',{},'币种'),h('th',{},'方向'),h('th',{},'杠杆'),h('th',{},'仓位规模'),h('th',{},'开仓/均价'),h('th',{},'开仓时间'),h('th',{},'浮盈'))];
  (w.positions||[]).forEach(p=>{const px=p.open_avg_px||p.entry_px;rows.push(h('tr',{},
    h('td',{},h('b',{},p.coin)),h('td',{class:p.side==='多'?'up':'dn'},p.side),h('td',{},(p.leverage||'-')+'x'),
    h('td',{},fmt(Math.abs(p.szi),4)+' ≈$'+fmt(p.notional,0)),h('td',{},fmt(px)),
    h('td',{class:'sub'},p.open_ms?tm(p.open_ms):'—'),h('td',{class:p.upnl>=0?'up':'dn'},sg(p.upnl)+'$')))});
  box.replaceChildren(...rows);
- tl.textContent='持仓异动（新开/平仓/方向反转/增减仓）会实时推送到电报。';
+ tl.textContent='持仓异动（新开/平仓/方向反转/增减仓）会实时推送到电报与邮件。';
 }
+function renderWhale2(){const st=S.state;if(!st)return;const w=st.whale2||{},box=$('#w2pos'),sum=$('#wh2sum'),tl=$('#w2tl');if(!w.ok||!(w.positions||[]).length){sum.textContent='巨鲸2号：数据获取中…';box.replaceChildren();tl.textContent='';return}
+ sum.textContent='🐋 巨鲸2号 · 账户价值 $'+fmt(w.account_value,0)+' · 保证金 $'+fmt(w.margin_used,0)+' · 更新 '+tm((w.ts||0)*1000);
+ const rows=[h('tr',{},h('th',{},'币种'),h('th',{},'方向'),h('th',{},'杠杆'),h('th',{},'仓位规模'),h('th',{},'开仓/均价'),h('th',{},'开仓时间'),h('th',{},'浮盈'))];
+ (w.positions||[]).forEach(p=>{const px=p.open_avg_px||p.entry_px;rows.push(h('tr',{},
+   h('td',{},h('b',{},p.coin)),h('td',{class:p.side==='多'?'up':'dn'},p.side),h('td',{},(p.leverage||'-')+'x'),
+   h('td',{},fmt(Math.abs(p.szi),4)+' ≈$'+fmt(p.notional,0)),h('td',{},fmt(px)),
+   h('td',{class:'sub'},p.open_ms?tm(p.open_ms):'—'),h('td',{class:p.upnl>=0?'up':'dn'},sg(p.upnl)+'$')))});
+ box.replaceChildren(...rows);
+ tl.textContent='持仓异动（新开/平仓/方向反转/增减仓）会实时推送到电报与邮件。';
+}
+function renderChain(){const st=S.state;if(!st)return;const c=st.chain||{},sum=$('#chsum'),pnl=$('#chpnl'),tx=$('#chtx'),rl=$('#chrl');
+ const rows=[h('tr',{},h('th',{},'标注'),h('th',{},'链'),h('th',{},'资产'),h('th',{},'净额'),h('th',{},'成本$'),h('th',{},'现值$'),h('th',{},'估算盈亏$'))];
+ (c.pnl||[]).forEach(p=>{rows.push(h('tr',{},
+   h('td',{},h('b',{},p.label)),h('td',{},p.chain==='eth'?'ETH':'BTC'),h('td',{},p.asset),
+   h('td',{},fmt(p.net,6)),h('td',{},fmt(p.cost_usd,0)),h('td',{},fmt(p.value_usd,0)),
+   h('td',{class:(p.pnl_usd||0)>=0?'up':'dn'},p.pnl_usd==null?'—':sg(p.pnl_usd)+'$')))});
+ pnl.replaceChildren(...rows);
+ const trows=[h('tr',{},h('th',{},'时间'),h('th',{},'标注'),h('th',{},'链'),h('th',{},'资产'),h('th',{},'方向'),h('th',{},'数量'),h('th',{},'≈USD'))];
+ (c.recent||[]).slice(0,25).forEach(t=>{trows.push(h('tr',{},
+   h('td',{class:'sub'},tm(t.ts*1000)),h('td',{},t.label),h('td',{},t.chain==='eth'?'ETH':'BTC'),h('td',{},t.asset),
+   h('td',{class:t.dir==='in'?'up':'dn'},t.dir==='in'?'转入':'转出'),h('td',{},fmt(t.amount,4)),
+   h('td',{class:'sub'},t.usd_at==null?'—':'$'+fmt(t.usd_at,0))))});
+ tx.replaceChildren(...trows);
+ sum.textContent=(c.recent||[]).length?('共 '+(c.pnl||[]).length+' 个地址 · 变动记录 '+(c.recent||[]).length+' 条'):'（首轮仅登记，之后变动实时推送）';
+ rl.textContent='每次链上变动（转入/转出）实时推送邮件 + 电报，标注 噪音1 / 噪音2。';
+}
+function posCard(p){const side=p.side>0?'多':p.side<0?'空':'空仓',on=p.side!==0;
+ const kv=on?[['方向',side+' ▲▼'.charAt(p.side>0?1:2)],['名义',fmt(p.notional,0)+' U'],['开仓价',fmt(p.entry)],['现价',fmt(p.price)],['浮盈亏',h('b',{class:cls(p.upnl)},sg(p.upnl)+' U')],['止损',p.stop?fmt(p.stop):'无（≥15天不平）'],['剩余',countdown(p.exit_ms)],['权益',fmt(p.equity)+' U']]
+  :[['权益',fmt(p.equity)+' U'],['已实现',sg(p.realized)+' U'],['成交笔数',p.n],['胜率',p.win==null?'—':fmt(p.win*100,0)+'%']];const kids=[];kv.forEach(([a,b])=>kids.push(h('span',{},a),h('span',{},b)));
+ return h('div',{class:'p'},h('h3',{},h('span',{},KEYN[p.key]+' · '+(p.hz==='short'?'1小时':'15天')),h('span',{class:'chip '+(p.side>0?'ok':p.side<0?'bad':'')},side)),h('div',{class:'kv'},kids),on?null:h('div',{class:'sub',style:'margin-top:6px'},p.reason||''))}
+function ctlPosTab(){seg($('#ptab'),[['all','全部'],['short','短线'],['long','长线']],S.posTab,k=>{S.posTab=k;ctlPosTab();renderPos()})}
 async function renderPos(){const st=S.state;if(!st)return;const P=st.positions,eq=P.reduce((a,p)=>a+p.equity,0),up=P.reduce((a,p)=>a+p.upnl,0),re=P.reduce((a,p)=>a+p.realized,0);
  $('#psum').replaceChildren(h('span',{},'总权益'),h('b',{},fmt(eq)+' / '+fmt(st.config.capital*4,0)+' U'),h('span',{},'相对本金'),h('b',{class:cls(eq-st.config.capital*4)},sg(eq-st.config.capital*4)+' U'),h('span',{},'浮动盈亏'),h('b',{class:cls(up)},sg(up)+' U'),h('span',{},'已实现（含成本）'),h('b',{class:cls(re)},sg(re)+' U'),
   h('span',{},'成本模型'),h('span',{},'往返 '+fmt(st.config.cost_rt*100,2)+'%，'+(st.config.strict?'严格模式（预期收益低于成本不开仓）':'主动模式（信号达标即开仓，成本照计）')));
- $('#pos').replaceChildren(...P.map(p=>{const n=SHORT[p.sym],side=p.side>0?'多':p.side<0?'空':'空仓',on=p.side!==0;
-  const kv=on?[['方向',side+' ▲▼'.charAt(p.side>0?1:2)],['名义',fmt(p.notional,0)+' U'],['开仓价',fmt(p.entry)],['现价',fmt(p.price)],['浮盈亏',h('b',{class:cls(p.upnl)},sg(p.upnl)+' U')],['止损',p.stop?fmt(p.stop):'无（≥15天不平）'],['剩余',countdown(p.exit_ms)],['权益',fmt(p.equity)+' U']]
-   :[['权益',fmt(p.equity)+' U'],['已实现',sg(p.realized)+' U'],['成交笔数',p.n],['胜率',p.win==null?'—':fmt(p.win*100,0)+'%']];const kids=[];kv.forEach(([a,b])=>kids.push(h('span',{},a),h('span',{},b)));
-  return h('div',{class:'p'},h('h3',{},h('span',{},KEYN[p.key]+' · '+(p.hz==='short'?'1小时':'15天')),h('span',{class:'chip '+(p.side>0?'ok':p.side<0?'bad':'')},side)),h('div',{class:'kv'},kids),on?null:h('div',{class:'sub',style:'margin-top:6px'},p.reason||''))}));
- try{const rows=await api('/api/hist/trades?limit=30');$('#trades').replaceChildren(h('tr',{},...['时间','仓位','方向','开仓','平仓','净盈亏','原因','持有'].map(x=>h('th',{},x))),...rows.map(t=>h('tr',{},h('td',{},tm(t.ts,true)),h('td',{},KEYN[t.k]),h('td',{},t.side>0?'多':'空'),h('td',{},fmt(t.entry)),h('td',{},fmt(t.exit)),h('td',{class:cls(t.pnl)},sg(t.pnl)+' U'),h('td',{},t.reason),h('td',{},fmt(t.held_h,1)+'h'))))}catch(e){}}
+ const shown=S.posTab==='all'?P:P.filter(p=>p.hz===S.posTab);
+ $('#pos').replaceChildren(...shown.map(posCard));ctlPosTab();
+ renderAcct();
+ try{S.trades=await api('/api/hist/trades?limit=30');renderTrades()}catch(e){}}
+function renderTrades(){const rows=S.trades||[],shown=S.trAll?rows:rows.slice(0,5);
+ $('#trades').replaceChildren(h('tr',{},...['时间','仓位','方向','开仓','平仓','净盈亏','原因','持有'].map(x=>h('th',{},x))),...shown.map(t=>h('tr',{},h('td',{},tm(t.ts,true)),h('td',{},KEYN[t.k]),h('td',{},t.side>0?'多':'空'),h('td',{},fmt(t.entry)),h('td',{},fmt(t.exit)),h('td',{class:cls(t.pnl)},sg(t.pnl)+' U'),h('td',{},t.reason),h('td',{},fmt(t.held_h,1)+'h'))));
+ $('#trsum').textContent=rows.length?('共 '+rows.length+' 笔'):'';
+ $('#trmore').style.display=rows.length<=5?'none':'inline-block';
+ $('#trmore').textContent=S.trAll?'收起':'显示全部（'+rows.length+'）'}
+
+/* ---------- 我的模拟账户（现货 + 合约 / 逐仓 / 统一总资产） ---------- */
+async function postJSON(url,body,ms=12000){const ac=new AbortController();const t=setTimeout(()=>ac.abort(),ms);
+ try{const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:ac.signal,cache:'no-store'});
+  const j=await r.json().catch(()=>({error:'响应解析失败 HTTP '+r.status}));if(!r.ok&&j.error==null)j.error='HTTP '+r.status;return j}
+ finally{clearTimeout(t)}}
+
+async function acctAct(body){$('#myerr').textContent='';
+ try{const j=await postJSON('/api/mypos',body);
+  if(j.error){$('#myerr').textContent='操作失败：'+j.error;return false}
+  if(j.myacct&&S.state)S.state.myacct=j.myacct;renderAcct();return true}
+ catch(e){$('#myerr').textContent=(e.name==='AbortError'?'请求超时，请重试':'操作失败：'+e.message);return false}}
+
+function renderAcct(){const st=S.state;if(!st||!st.myacct)return;const A=st.myacct,W=A.wallet;
+ const w=$('#wallet');w.replaceChildren(
+  h('span',{},'总资产'),h('b',{},fmt(W.equity,2)+' U'),
+  h('span',{},'总本金'),h('span',{},fmt(W.principal,2)+' U'),
+  h('span',{},'总盈亏'),h('b',{class:cls(W.pnl)},sg(W.pnl,2)+' U'+(W.pnl_pct==null?'':'（'+sg(W.pnl_pct,2)+'%）')));
+ const a=A[S.acctAcct];
+ seg($('#accttab'),[['spot','📈 现货'],['futures','⚙️ 合约（逐仓）']],S.acctAcct,k=>{S.acctAcct=k;S.acctSig=null;renderAcct()});
+ const body=$('#acct-body');
+ // 表单只在账户/本金/持仓结构变化时重建，避免 3s 轮询清空正在输入的内容
+ const sig=[S.acctAcct,a&&a.principal,a&&a.positions?a.positions.length:0,a&&a.positions?a.positions.map(p=>p.id+':'+p.qty.toFixed(6)).join(','):''].join('|');
+ if(S.acctSig===sig&&body.dataset.built==='1'){acctLive(a);return}
+ S.acctSig=sig;body.dataset.built='1';
+ if(!a||!(a.principal>0)){
+  body.replaceChildren(h('div',{class:'sub',style:'margin-bottom:8px'},'该账户尚未设置本金。填入本金并重置即可开始。'),
+   h('div',{class:'row'},h('input',{id:'rstp',class:'inp',type:'number',step:'any',min:'0',placeholder:'本金 USDT'}),
+    h('button',{class:'btn',id:'rstdo'},'设置本金 / 重置账户')),
+   h('div',{class:'sub'},'提示：重置会清空该账户的现金与持仓，回到刚设好本金的状态。'));
+  $('#rstdo').onclick=()=>{const p=parseFloat($('#rstp').value);if(!(p>=0)){$('#myerr').textContent='请填本金';return}
+   if(confirm('重置'+(S.acctAcct==='spot'?'现货':'合约')+'账户？将清空现金与持仓。'))acctAct({action:'reset',account:S.acctAcct,principal:p})};
+  return}
+ const isFut=S.acctAcct==='futures';
+ // 交易面板
+ const mkt=S.mtop==='ETHUSDT'?'ETH':'BTC';
+ const px=(st.prices||{})[mkt+'USDT']?st.prices[mkt+'USDT'].price:null;
+ const panel=h('div',{class:'p',style:'margin-bottom:10px'},
+  h('h3',{},h('span',{},'下单'),h('span',{class:'sub',id:'tPxNow'},'现价 '+(px==null?'—':fmt(px)))),
+  h('div',{class:'row',style:'margin-top:6px'},
+   h('select',{id:'tSym'},h('option',{value:'BTC'},'BTC'),h('option',{value:'ETH'},'ETH')),
+   isFut?h('select',{id:'tSide'},h('option',{value:'1'},'做多'),h('option',{value:'-1'},'做空')):null,
+   isFut?h('input',{id:'tLev',class:'inp',type:'number',min:'1',step:'1',value:'10',style:'width:70px',placeholder:'杠杆'}):null,
+   h('input',{id:'tQty',class:'inp',type:'number',step:'any',min:'0',placeholder:'数量'}),
+   isFut?h('button',{class:'btn',id:'tQuick'},'按保证金'):null),
+  h('div',{class:'row',style:'margin-top:0'},
+   h('input',{id:'tPx',class:'inp',type:'number',step:'any',min:'0',placeholder:'价格（留空=实时价）',style:'flex:1 1 140px'}),
+   h('input',{id:'tFee',class:'inp',type:'number',step:'any',min:'0',value:String(a.fee*100),style:'width:88px',placeholder:'手续费%'}),
+   h('button',{class:'btn',id:'tBuy',style:'flex:1 1 100%'},isFut?'开仓':'买入')),
+  h('div',{class:'sub'},isFut?'逐仓：开仓冻结保证金 = 名义 ÷ 杠杆，另收手续费；平仓返还保证金 ± 盈亏。':'现货：只做多，买入花现金得币，卖出得现金。'));
+ body.replaceChildren(panel);
+ const setQty=v=>{$('#tQty').value=v};
+ if($('#tQuick'))$('#tQuick').onclick=()=>{const lev=Math.max(1,+$('#tLev').value||1),pr=+$('#tPx').value||px||0;
+  if(!pr){$('#myerr').textContent='需要价格（现价未就绪时请手填）';return}setQty(((a.cash*0.95*lev)/pr).toFixed(6))};
+ $('#tBuy').onclick=()=>{const sym=$('#tSym').value,qty=parseFloat($('#tQty').value),price=parseFloat($('#tPx').value)||0,
+  fee=(parseFloat($('#tFee').value)||0)/100, side=isFut?(+$('#tSide').value):1, lev=isFut?Math.max(1,+$('#tLev').value||1):1;
+  if(!(qty>0)){$('#myerr').textContent='请填数量';return}
+  acctAct({action:'trade',account:S.acctAcct,op:isFut?'open':'buy',sym,side,qty,price,leverage:lev,fee}).then(ok=>{if(ok){$('#tQty').value=''}})};
+ body.append(h('div',{id:'acct-live'}));
+ body.append(h('div',{class:'row'},h('span',{class:'sp'}),
+  h('button',{class:'btn',onclick:()=>{const p=prompt('重置为多少本金？（清空现金与持仓）',String(a.principal));if(p!==null&&!(isNaN(parseFloat(p))))acctAct({action:'reset',account:S.acctAcct,principal:parseFloat(p)})}},'重置账户本金/持仓')));
+ buildAcctLive(a);
+ eqCurve(A.history,s => S.acctAcct==='futures'?s.futures:s.spot, a.principal);
+}
+function buildAcctLive(a){const box=$('#acct-live');if(!box)return;
+ const cols=['币种','方向','杠杆','数量','入场价','现价','保证金','强平价','浮盈$','收益率%','操作'];
+ const rows=[h('tr',{},...cols.map(x=>h('th',{},x)))];
+ (a.positions||[]).forEach(p=>{const cells=[h('td',{},h('b',{},SHORT[p.sym]||p.sym)),h('td',{class:p.side>0?'up':'dn'},p.side>0?'多':'空'),h('td',{},p.leverage>1?p.leverage+'x':'—'),
+   h('td',{},fmt(p.qty,6)),h('td',{},fmt(p.entry)),h('td',{},p.price==null?'—':fmt(p.price)),h('td',{},fmt(p.margin,0)),
+   p.liq==null?h('td',{class:'sub'},'—'):h('td',{class:'sub'},fmt(p.liq,0)),
+   h('td',{class:cls(p.pnl)},p.pnl==null?'—':sg(p.pnl,1)),h('td',{class:cls(p.pnl_pct)},p.pnl_pct==null?'—':sg(p.pnl_pct,1)+'%'),
+   h('td',{},h('button',{class:'btn',onclick:()=>doClose(S.acctAcct,p)},'平'))];
+  rows.push(h('tr',{},...cells))});
+ box.replaceChildren(
+  h('div',{class:'kv',style:'margin:4px 0 8px'},
+   h('span',{},'权益'),h('b',{class:cls(a.pnl)},fmt(a.equity,2)+' U'),
+   h('span',{},'可用现金'),h('span',{},fmt(a.cash,2)+' U'),
+   h('span',{},'持仓保证金'),h('span',{},fmt(a.margin,2)+' U'),
+   h('span',{},'浮动盈亏'),h('b',{class:cls(a.upnl)},sg(a.upnl,2)+' U'),
+   h('span',{},'本账户盈亏'),h('b',{class:cls(a.pnl)},sg(a.pnl,2)+' U'+(a.pnl_pct==null?'':'（'+sg(a.pnl_pct,2)+'%）'))),
+  h('div',{class:'scroll'},h('table',{},...rows)));}
+function acctLive(a){buildAcctLive(a);
+ const st=S.state,el=$('#tPxNow');if(!el)return;const mkt=S.mtop==='ETHUSDT'?'ETH':'BTC',px=(st.prices||{})[mkt+'USDT']?st.prices[mkt+'USDT'].price:null;
+ if(px!=null)el.textContent='现价 '+fmt(px);}
+function doClose(acct,p){const px=prompt('平仓数量（留空=全部 ' + fmt(p.qty,6) + '）：','');
+ if(px===null)return;const q=(px.trim()==='')?p.qty:parseFloat(px);if(!(q>0)){$('#myerr').textContent='数量无效';return}
+ acctAct({action:'trade',account:acct,op:'close',id:p.id,sym:p.sym,qty:q})}
+
+function eqCurve(hist,pick,principal){const cv=$('#eqcv');if(!cv)return;
+ const pts=(hist||[]).map(s=>[s.ts,pick(s)]).filter(p=>p[1]!=null);
+ const dpr=window.devicePixelRatio||1,W=cv.clientWidth,H=cv.clientHeight;cv.width=W*dpr;cv.height=H*dpr;
+ const ctx=cv.getContext('2d');ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,W,H);
+ const st=getComputedStyle(document.documentElement),MU=st.getPropertyValue('--mu').trim(),BD=st.getPropertyValue('--bd').trim(),UP=st.getPropertyValue('--up').trim(),DN=st.getPropertyValue('--dn').trim();
+ ctx.font='11px -apple-system,sans-serif';
+ if(pts.length<2){ctx.fillStyle=MU;ctx.fillText('曲线需要积累数据（后台每分钟记录一次，稍后回来看看）',10,H/2);return}
+ const pl=8,pr=8,pt=10,pb=18,cw=W-pl-pr,ch=H-pt-pb;
+ let lo=Math.min(...pts.map(p=>p[1]),principal||Infinity),hi=Math.max(...pts.map(p=>p[1]),principal||-Infinity);
+ if(hi===lo){hi+=1;lo-=1}const pad=(hi-lo)*0.08;lo-=pad;hi+=pad;
+ const x0=pts[0][0],x1=pts[pts.length-1][0]||1;
+ const X=t=>pl+(t-x0)/((x1-x0)||1)*cw,Y=v=>pt+(hi-v)/(hi-lo)*ch;
+ ctx.strokeStyle=BD;ctx.fillStyle=MU;
+ for(let k=0;k<=3;k++){const v=lo+(hi-lo)*k/3,y=Y(v);ctx.beginPath();ctx.moveTo(pl,y);ctx.lineTo(W-pr,y);ctx.stroke();ctx.fillText(fmt(v,0),pl+2,y-2)}
+ if(principal){const y=Y(principal);ctx.setLineDash([4,3]);ctx.strokeStyle=MU;ctx.beginPath();ctx.moveTo(pl,y);ctx.lineTo(W-pr,y);ctx.stroke();ctx.setLineDash([])}
+ const last=pts[pts.length-1][1],col=last>=(principal||last)?UP:DN;
+ ctx.strokeStyle=col;ctx.lineWidth=1.7;ctx.beginPath();pts.forEach((p,i)=>i?ctx.lineTo(X(p[0]),Y(p[1])):ctx.moveTo(X(p[0]),Y(p[1])));ctx.stroke();}
 
 /* ---------- 历史页 ---------- */
 function line(cv,series,opt={}){const ctx=cv.getContext('2d'),dpr=window.devicePixelRatio||1,W=cv.clientWidth,H=cv.clientHeight;cv.width=W*dpr;cv.height=H*dpr;ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,W,H);
@@ -1763,20 +2356,38 @@ function renderStocks(force){const st=S.state;if(!st)return;const q=st.stocks.q;
    h('div',{},d.price!=null?fmt(d.price):'—',' ',h('span',{class:d.chg_pct==null?'mu':cls(d.chg_pct)},d.chg_pct==null?'':sg(d.chg_pct)+'%')),d.err&&d.price==null?h('div',{class:'sub'},d.err):spark(d.spark||[],(d.chg_pct||0)>=0))}));
  const d=q[sc.sym]||{};$('#snm').textContent=sc.sym;$('#spx').textContent=d.price!=null?fmt(d.price):'—';const c=$('#schg');c.className=d.chg_pct==null?'mu':cls(d.chg_pct);c.textContent=d.chg_pct==null?'':sg(d.chg_pct)+'% 今日'}
 function ctlStock(){seg($('#srng'),SRNG,sc.range,k=>{sc.range=k;ctlStock();sc.load()});seg($('#ssty'),[['area','面积'],['candle','K线']],sc.style,k=>{sc.style=k;ctlStock();sc.draw()})}
+async function stockSearch(){const q=$('#sq').value.trim();if(!q){$('#sres').replaceChildren();return}
+ $('#smk').textContent='搜索中…';try{const j=await api('/api/stocks/search?q='+encodeURIComponent(q));
+  $('#smk').textContent=j.results.length?'':'无匹配结果';
+  $('#sres').replaceChildren(...j.results.map(r=>h('div',{class:'r'},h('b',{},r.symbol),h('span',{class:'sub'},r.name+(r.exch?' · '+r.exch:'')),h('span',{class:'sp'}),
+   (S.state&&(S.state.stocks.list||[]).includes(r.symbol))?h('span',{class:'sub'},'已关注'):h('button',{class:'btn',onclick:()=>watchAct('add',r.symbol)},'+ 关注'))))}catch(e){$('#smk').textContent='搜索失败：'+e.message}}
+async function watchAct(action,symbol){try{const j=await postJSON('/api/watch',{action,symbol});
+ if(j.error){$('#smk').textContent=j.error;return}S.sig={};if(S.state&&j.list)S.state.stocks.list=j.list;renderStocks(true);stockSearch()}catch(e){$('#smk').textContent='操作失败：'+e.message}}
+$('#sgo').onclick=stockSearch;$('#sq').addEventListener('keydown',e=>{if(e.key==='Enter')stockSearch()});
+$('#sdel').onclick=()=>{if(S.state&&(S.state.stocks.list||[]).length<=1)return;$('#smk').textContent='';watchAct('remove',sc.sym)};
 
 /* ---------- 全局 ---------- */
 function warn(t){const w=$('#warn');w.textContent=t;w.style.display=t?'block':'none'}
 function renderTop(){const st=S.state;if(!st)return;const errs=Object.entries(st.status.errors||{}).map(([k,v])=>k+': '+v);warn(errs.length?'注意：'+errs.join('；'):'');
  $('#cPhase').textContent=st.status.phase+(st.status.last_cycle?' · 预测 '+tm(st.status.last_cycle*1000):'');
  const t=st.telegram,c=$('#cTg');c.className='chip '+(t.enabled&&!t.err?'ok':t.enabled?'bad':'');c.textContent=t.enabled?(t.err?'电报异常':'电报已连接'):'电报未配置'}
-async function poll(){try{S.state=await api('/api/state');renderTop();renderWhale();const v=(location.hash||'#market').slice(1);renderMarket();if(v==='pos')renderPos();if(v==='stock')renderStocks()}catch(e){warn('状态获取失败：'+e.message)}}
+async function poll(){try{S.state=await api('/api/state');renderTop();renderWhale();renderWhale2();renderChain();const v=(location.hash||'#market').slice(1);
+ if(v==='market'){$('#monsum').textContent='巨鲸实时持仓 · 链上变动实时推送';renderMarket()}else if(v==='pos'){renderPos()}else if(v==='news'){renderNews()}}catch(e){warn('状态获取失败：'+e.message)}}
 async function whoami(){try{const w=await api('/api/whoami');const c=$('#cAcc');c.textContent=w.mode==='tailscale'?'Tailscale'+(w.user?' · '+w.user.split('@')[0]:''):'本机';c.className='chip ok'}catch(e){$('#cAcc').textContent='连接异常';$('#cAcc').className='chip bad'}}
 async function ping(){const c=$('#cAcc'),t0=performance.now();try{const r=await fetch('/api/ping',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({t:Date.now()})}),j=await r.json();if(!r.ok)throw new Error(j.error||r.status);
  c.textContent=(j.mode==='tailscale'?'Tailscale':'本机')+' ✓ '+Math.round(performance.now()-t0)+'ms'}catch(e){c.textContent='测试失败：'+e.message;c.className='chip bad'}}
 $('#cAcc').addEventListener('click',ping);
-ctlMarket();ctlStock();nav();mc.load();loadStats();poll();whoami();
-setInterval(poll,3000);setInterval(()=>mc.tail(),2000);setInterval(()=>(location.hash==='#stock')&&sc.tail(),20000);setInterval(()=>mc.load(),300000);setInterval(loadStats,300000);setInterval(()=>mc.loadMarks(),60000);
-setInterval(()=>(location.hash==='#hist')&&loadHist(true),60000);window.addEventListener('resize',()=>{mc.draw();sc.draw()});
+$('#refresh').onclick=async()=>{const b=$('#refresh');const old=b.textContent;b.disabled=true;b.textContent='刷新中…';
+ try{const j=await postJSON('/api/refresh',{});if(j.error){warn('刷新失败：'+j.error)}else{S.sig={};S.acctSig=null;await poll()}}
+ catch(e){warn('刷新失败：'+e.message)}finally{b.disabled=false;b.textContent=old}};
+$('#histtoggle').onclick=()=>{S.hist=!S.hist;$('#histwrap').style.display=S.hist?'block':'none';
+ $('#histtoggle').textContent=S.hist?'📜 隐藏预测历史与回测':'📜 显示预测历史与回测';
+ if(S.hist)loadHist(true)};
+$('#trmore').onclick=()=>{S.trAll=!S.trAll;renderTrades()};
+ctlMarket();ctlStock();ctlTop();ctlMon();ctlPosTab();nav();
+mc.load();loadStats();poll();whoami();
+setInterval(poll,3000);setInterval(()=>mc.tail(),2000);setInterval(()=>(S.mtop!=='BTCUSDT'&&S.mtop!=='ETHUSDT')&&sc.tail(),20000);setInterval(()=>mc.load(),300000);setInterval(loadStats,300000);setInterval(()=>mc.loadMarks(),60000);
+setInterval(()=>S.hist&&loadHist(true),60000);window.addEventListener('resize',()=>{mc.draw();sc.draw();if(S.state&&S.state.myacct)renderAcct()});
 </script></body></html>
 """
 LOCAL_NAMES = {"127.0.0.1", "localhost", "[::1]"}
@@ -1926,31 +2537,78 @@ class Handler(BaseHTTPRequestHandler):
         self.do_GET()
 
     def do_POST(self) -> None:
-        # 先把（不超过 1KB 的）请求体读掉，避免 HTTP/1.1 长连接上残留数据；过大或非法的直接关闭连接
+        # 读取请求体（上限 16KB）；PUT/POST 到已知端点。过大或非法直接关闭连接。
         try:
             n = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             n = -1
-        raw = self.rfile.read(n) if 0 < n <= 1024 else b""
-        if n < 0 or n > 1024:
+        raw = self.rfile.read(n) if 0 < n <= 16384 else b""
+        if n < 0 or n > 16384:
             self.close_connection = True
         info = self._auth(post=True)
         if info is None:
             return
-        if urllib.parse.urlparse(self.path).path != "/api/ping":
+        path = urllib.parse.urlparse(self.path).path
+        if path not in ("/api/ping", "/api/watch", "/api/mypos", "/api/refresh"):
             return self._json(405, {"error": "不支持 POST"})
         try:
             if "application/json" not in (self.headers.get("Content-Type") or ""):
                 return self._json(415, {"error": "需要 application/json"})
-            if n < 0 or n > 1024:
+            if n < 0 or n > 16384:
                 return self._json(413, {"error": "请求体过大"})
             body = json.loads(raw or b"{}")
             if not isinstance(body, dict):
                 raise ValueError
-            self._json(200, {"ok": True, "echo": str(body.get("t", ""))[:64], "mode": info["mode"], "host": info["eff_host"],
-                             "proto": info["proto"], "server_ts": time.time()})
+            if path == "/api/ping":
+                return self._json(200, {"ok": True, "echo": str(body.get("t", ""))[:64], "mode": info["mode"], "host": info["eff_host"],
+                                        "proto": info["proto"], "server_ts": time.time()})
+            if path == "/api/watch":
+                return self._watch_post(body)
+            if path == "/api/mypos":
+                return self._mypos_post(body)
+            if path == "/api/refresh":
+                eng = self.engine
+                for fn in (lambda: eng.tick(), eng.whale._tick, eng.whale2._tick, eng.chain._tick):
+                    try:
+                        fn()
+                    except Exception:
+                        pass
+                return self._json(200, {"ok": True, "ts": time.time()})
         except (ValueError, TypeError):
             self._json(400, {"error": "请求格式错误"})
+
+    def _watch_post(self, body: dict) -> None:
+        """关注股票增删：{action:'add'|'remove', symbol}。"""
+        eng = self.engine
+        action, symbol = body.get("action"), str(body.get("symbol", "")).strip().upper()
+        if not re.fullmatch(r"[A-Z0-9.\-]{1,10}", symbol or ""):
+            return self._json(400, {"error": "股票代码不合法"})
+        lst = eng.stock_list()
+        if action == "add":
+            if symbol not in lst:
+                lst.append(symbol)
+        elif action == "remove":
+            lst = [s for s in lst if s != symbol]
+            with eng.lock:
+                eng.stock_q.pop(symbol, None)
+        else:
+            return self._json(400, {"error": "action 必须是 add/remove"})
+        eng.watch.set({"list": lst})
+        return self._json(200, {"ok": True, "list": eng.stock_list()})
+
+    def _mypos_post(self, body: dict) -> None:
+        """我的模拟账户：交易 / 重置。{action:'trade'|'reset', ...}。"""
+        eng = self.engine
+        action = body.get("action")
+        if action == "trade":
+            r = eng.account_trade(body)
+        elif action == "reset":
+            r = eng.account_reset(body)
+        else:
+            return self._json(400, {"error": "action 必须是 trade / reset"})
+        if r.get("error"):
+            return self._json(400, {"error": r["error"]})
+        return self._json(200, {"ok": True, "myacct": eng.my_accounts()})
 
     def do_GET(self) -> None:
         info = self._auth()
@@ -1976,6 +2634,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, eng.snapshot())
             if u.path == "/api/whale":
                 return self._json(200, eng.whale.get_snapshot())
+            if u.path == "/api/whale2":
+                return self._json(200, eng.whale2.get_snapshot())
+            if u.path == "/api/chain":
+                return self._json(200, {"recent": eng.chain.recent(50), "pnl": eng.chain.pnl_summary()})
             if u.path == "/api/klines":
                 sym, rng = q.get("symbol", "BTCUSDT"), q.get("range", "24h")
                 if sym not in SYMBOLS or rng not in RANGES:
@@ -1999,6 +2661,8 @@ class Handler(BaseHTTPRequestHandler):
                 prev = d["prev"] if rng == "1d" and d["prev"] else (d["bars"][0][1] if d["bars"] else None)
                 return self._json(200, {"interval": YRANGES[rng][0], "ims": d["ims"], "limit": len(d["bars"]), "prev_close": prev,
                                         "open_now": d["open_now"], "bars": [list(b) for b in bars]})
+            if u.path == "/api/stocks/search":
+                return self._json(200, {"results": eng.yh.search(q.get("q", ""))})
             if u.path == "/api/stats":
                 sym = q.get("symbol", "BTCUSDT")
                 if sym not in SYMBOLS:

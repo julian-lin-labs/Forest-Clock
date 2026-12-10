@@ -41,8 +41,9 @@ class HyperliquidWhale:
     """单个 Hyperliquid 地址的持仓监控器（线程安全，缓存最新快照）。"""
 
     def __init__(self, address: str = DEFAULT_ADDRESS, poll_sec: int = POLL_SEC,
-                 on_event=None) -> None:
+                 on_event=None, label: str = "巨鲸") -> None:
         self.address = address
+        self.label = label
         self.poll_sec = poll_sec
         self._on_event = on_event          # 回调：on_event(event_dict)
         self._lock = threading.RLock()
@@ -123,14 +124,14 @@ class HyperliquidWhale:
                 kind = "方向反转"
             else:
                 kind = "加仓" if abs(p["szi"]) > abs(prev) else "减仓"
-            events.append({"kind": kind, "coin": coin, "side": p["side"],
+            events.append({"kind": kind, "coin": coin, "side": p["side"], "label": self.label,
                            "szi": p["szi"], "prev_szi": prev, "delta_szi": delta,
                            "entry_px": p["entry_px"], "notional": p["notional"],
                            "delta_usd": abs(delta) * p["entry_px"], "ts": time.time()})
         for coin, prev in self._prev_positions.items():
             if coin not in cur and prev != 0:
-                events.append({"kind": "平仓", "coin": coin, "side": "-", "szi": 0.0,
-                               "prev_szi": prev, "delta_szi": -prev, "entry_px": 0.0,
+                events.append({"kind": "平仓", "coin": coin, "side": "-", "label": self.label,
+                               "szi": 0.0, "prev_szi": prev, "delta_szi": -prev, "entry_px": 0.0,
                                "notional": 0.0, "delta_usd": 0.0, "ts": time.time()})
         return events
 
@@ -178,9 +179,10 @@ class HyperliquidWhale:
     def format_digest(self, zh: bool = True) -> str:
         """格式化为电报汇报段（拼接进预测消息）。"""
         snap = self.get_snapshot()
+        title = f"🐋 {self.label}动向（Hyperliquid）" if zh else f"🐋 {self.label} Tracker (Hyperliquid)"
         if not snap.get("ok") or not snap.get("positions"):
-            return ("🐋 巨鲸动向\n• 暂无持仓数据" if zh else "🐋 Whale Tracker\n• No position data")
-        lines = ["🐋 巨鲸动向（Hyperliquid）" if zh else "🐋 Whale Tracker (Hyperliquid)"]
+            return (title + "\n• 暂无持仓数据" if zh else title + "\n• No position data")
+        lines = [title]
         for p in snap["positions"]:
             val = p["notional"]
             open_s = time.strftime("%m-%d %H:%M", time.localtime(p.get("open_ms", 0) / 1000)) if p.get("open_ms") else ("未知" if zh else "unknown")
@@ -204,7 +206,8 @@ class HyperliquidWhale:
 def format_event(event: dict) -> str:
     """异动事件 → 电报文本。"""
     open_s = time.strftime("%m-%d %H:%M:%S", time.localtime(event["ts"]))
-    return (f"🐋 巨鲸异动：{event['kind']}\n"
+    label = event.get("label", "巨鲸")
+    return (f"🐋 {label}异动：{event['kind']}\n"
             f"• {event['coin']} {event['side']}｜持仓 {event['prev_szi']:,.4f} → {event['szi']:,.4f}"
             f"（变动 ${event['delta_usd']:,.0f}）\n"
             f"• 成交价 {event['entry_px']:,.2f}｜时间 {open_s}")
