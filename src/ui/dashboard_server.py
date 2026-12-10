@@ -2655,7 +2655,7 @@ class Handler(BaseHTTPRequestHandler):
                                         "bars": [[b[0], b[1], b[2], b[3], b[4], b[5], b[6]] for b in bars]})
             if u.path == "/api/sklines":
                 sym, rng = q.get("symbol", ""), q.get("range", "1d")
-                if sym not in STOCKS or rng not in YRANGES:
+                if sym not in eng.stock_list() or rng not in YRANGES:
                     return self._json(400, {"error": "参数错误"})
                 tail = num("tail", 0)
                 d = eng.yh.chart(sym, rng, ttl=20 if tail else 60)
