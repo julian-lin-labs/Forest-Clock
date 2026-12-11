@@ -63,10 +63,12 @@ def _efficiency_ratio(closes: list[float], i: int, window: int) -> float | None:
     return net / path
 
 
-def classify_regime_at(bars: list[OhlcvBar], i: int, cfg: RegimeConfig | None = None) -> str | None:
-    """判定第 i 根 K 线收盘时刻的行情状态。数据不足返回 None。只用 bars[:i+1]（PIT 安全）。"""
-    cfg = cfg or RegimeConfig()
-    closes = [b.close for b in bars[: i + 1]]
+def _classify_with_closes(closes: list[float], i: int, cfg: RegimeConfig) -> str | None:
+    """用已算好的 closes 列表判定第 i 根的状态（只看 closes[:i+1]，PIT 安全）。
+
+    classify_regime_at 与 segment_bars_by_regime 共用这一份判定逻辑，避免两处
+    分类规则漂移；后者可预先算好 closes 把总复杂度从 O(n²) 降到 O(n·window)。
+    """
     std = _rolling_std_returns(closes, i, cfg.vol_window_bars)
     er = _efficiency_ratio(closes, i, cfg.trend_window_bars)
     if std is None or er is None:
@@ -82,14 +84,22 @@ def classify_regime_at(bars: list[OhlcvBar], i: int, cfg: RegimeConfig | None = 
     return "range_low_vol"
 
 
+def classify_regime_at(bars: list[OhlcvBar], i: int, cfg: RegimeConfig | None = None) -> str | None:
+    """判定第 i 根 K 线收盘时刻的行情状态。数据不足返回 None。只用 bars[:i+1]（PIT 安全）。"""
+    cfg = cfg or RegimeConfig()
+    closes = [b.close for b in bars[: i + 1]]
+    return _classify_with_closes(closes, i, cfg)
+
+
 def segment_bars_by_regime(
     bars: list[OhlcvBar], cfg: RegimeConfig | None = None,
 ) -> dict[str, list[OhlcvBar]]:
     """把 K 线按行情状态分组（每根 K 线归入其收盘时刻的状态；数据不足的归 None 丢弃）。"""
     cfg = cfg or RegimeConfig()
     groups: dict[str, list[OhlcvBar]] = {r: [] for r in REGIMES}
+    closes = [b.close for b in bars]
     for i, bar in enumerate(bars):
-        reg = classify_regime_at(bars, i, cfg)
+        reg = _classify_with_closes(closes, i, cfg)
         if reg is not None:
             groups[reg].append(bar)
     return groups

@@ -1,0 +1,703 @@
+{
+  "combined_data_hash": "dc4152e46234619f6992fa609c0ee58b512880ba7c3d1676a44fcef2b5933bca",
+  "config": {
+    "config_hash": "79f2865d53fca85a6876e01ca015241d2fb842200acbe28d011def0702dba3b6",
+    "costs": {
+      "maker_fee_rate": 0.0002,
+      "slippage_bps": 2.0,
+      "spread_bps": 1.0,
+      "taker_fee_rate": 0.0004
+    },
+    "regime": {
+      "efficiency_threshold": 0.1,
+      "trend_window_bars": 240,
+      "vol_high_threshold": 0.0025,
+      "vol_window_bars": 60
+    },
+    "rolling_window_hours": 24.0,
+    "strategies": [
+      "buy_and_hold",
+      "momentum_reversal",
+      "sma_crossover"
+    ]
+  },
+  "generated_at": "2026-12-11T14:34:46.954273+00:00",
+  "git_commit": "ecf1d0d",
+  "multiple_comparisons": {
+    "alpha": 0.05,
+    "bonferroni_alpha": 0.008333333333333333,
+    "m": 6
+  },
+  "schema_version": 1,
+  "symbols": {
+    "BTCUSDT": {
+      "data": {
+        "data_hash": "4424fefae40a3a625d10b75687fe9dcf0c765a8148faec3c7536c1118b114df1",
+        "end": "2026-12-06T06:40:59.999000+00:00",
+        "n_bars": 5211,
+        "n_funding": 395,
+        "start": "2026-12-02T11:58:59.999000+00:00"
+      },
+      "strategies": {
+        "buy_and_hold": {
+          "full": {
+            "total_cost": 96.76997874549852,
+            "total_gross_pnl": -16222.970000000001,
+            "total_net_pnl": -16319.7399787455,
+            "trades": 1,
+            "win_rate_test": {
+              "is_significant_05": false,
+              "n_trades": 1,
+              "n_wins": 0,
+              "note": "胜率 0.00%，z=-1.000（5%水平临界值 1.96）。",
+              "win_rate": 0.0,
+              "z_score": -1.0
+            },
+            "wins": 0
+          },
+          "overfit_hints": [
+            "全区间成交样本过少（n=1 < 30），胜率/均值类统计结论不可靠。",
+            "滚动一致性不足：1/4 (25.0%) 个子区间净收益为正（阈值40%）。 占比偏低，结果可能对子区间划分敏感，不建议直接采信全区间汇总数字。"
+          ],
+          "regime": {
+            "notes": [],
+            "per_regime": {
+              "range_high_vol": {
+                "n_bars": 728,
+                "total_gross_pnl": -8214.369999999995,
+                "total_net_pnl": -8293.313426476494,
+                "trades": 1,
+                "win_rate": 0.0
+              },
+              "range_low_vol": {
+                "n_bars": 2900,
+                "total_gross_pnl": -15862.480000000003,
+                "total_net_pnl": -15958.853248685802,
+                "trades": 1,
+                "win_rate": 0.0
+              },
+              "trend_high_vol": {
+                "n_bars": 536,
+                "total_gross_pnl": -9865.14,
+                "total_net_pnl": -9946.374489681899,
+                "trades": 1,
+                "win_rate": 0.0
+              },
+              "trend_low_vol": {
+                "n_bars": 807,
+                "total_gross_pnl": -11655.190000000002,
+                "total_net_pnl": -11743.634890779604,
+                "trades": 1,
+                "win_rate": 0.0
+              }
+            }
+          },
+          "rolling": {
+            "consistency": {
+              "is_consistent": false,
+              "n_positive": 1,
+              "n_subintervals": 4,
+              "note": "1/4 (25.0%) 个子区间净收益为正（阈值40%）。 占比偏低，结果可能对子区间划分敏感，不建议直接采信全区间汇总数字。",
+              "positive_ratio": 0.25
+            },
+            "n_subintervals": 4,
+            "return_t_test": {
+              "is_significant_05": false,
+              "mean": -0.07086789728467517,
+              "n_observations": 4,
+              "note": "均值=-0.070868，t=-1.899（自由度3，5%水平双侧临界值3.182）。",
+              "std": 0.0746495343408299,
+              "t_statistic": -1.8986829029933723
+            },
+            "subintervals": [
+              {
+                "end": "2026-12-03T11:58:59.999000+00:00",
+                "net_pnl": -7592.923413,
+                "start": "2026-12-02T11:58:59.999000+00:00",
+                "trades": 1
+              },
+              {
+                "end": "2026-12-04T11:58:59.999000+00:00",
+                "net_pnl": -1488.9321050000026,
+                "start": "2026-12-03T11:58:59.999000+00:00",
+                "trades": 1
+              },
+              {
+                "end": "2026-12-05T11:58:59.999000+00:00",
+                "net_pnl": -7206.310016999995,
+                "start": "2026-12-04T11:58:59.999000+00:00",
+                "trades": 1
+              },
+              {
+                "end": "2026-12-06T06:40:59.999000+00:00",
+                "net_pnl": 530.8916389999971,
+                "start": "2026-12-05T11:58:59.999000+00:00",
+                "trades": 1
+              }
+            ],
+            "total_net_pnl": -15757.273896,
+            "total_trades": 4,
+            "win_rate_test": {
+              "is_significant_05": false,
+              "n_trades": 4,
+              "n_wins": 1,
+              "note": "胜率 25.00%，z=-1.000（5%水平临界值 1.96）。",
+              "win_rate": 0.25,
+              "z_score": -1.0
+            },
+            "window_hours": 24.0
+          }
+        },
+        "momentum_reversal": {
+          "full": {
+            "total_cost": 14988.483090959602,
+            "total_gross_pnl": -5852.090000000047,
+            "total_net_pnl": -20840.57309095965,
+            "trades": 212,
+            "win_rate_test": {
+              "is_significant_05": false,
+              "n_trades": 212,
+              "n_wins": 31,
+              "note": "胜率 14.62%，z=-10.302（5%水平临界值 1.96）。",
+              "win_rate": 0.14622641509433962,
+              "z_score": -10.302042296151676
+            },
+            "wins": 31
+          },
+          "overfit_hints": [
+            "滚动一致性不足：0/4 (0.0%) 个子区间净收益为正（阈值40%）。 占比偏低，结果可能对子区间划分敏感，不建议直接采信全区间汇总数字。"
+          ],
+          "regime": {
+            "notes": [],
+            "per_regime": {
+              "range_high_vol": {
+                "n_bars": 728,
+                "total_gross_pnl": -5330.719999999987,
+                "total_net_pnl": -6942.7381669277875,
+                "trades": 24,
+                "win_rate": 0.20833333333333334
+              },
+              "range_low_vol": {
+                "n_bars": 2900,
+                "total_gross_pnl": -2741.1800000000076,
+                "total_net_pnl": -10897.903380519208,
+                "trades": 116,
+                "win_rate": 0.15517241379310345
+              },
+              "trend_high_vol": {
+                "n_bars": 536,
+                "total_gross_pnl": -1900.8500000000058,
+                "total_net_pnl": -2883.578940137106,
+                "trades": 15,
+                "win_rate": 0.06666666666666667
+              },
+              "trend_low_vol": {
+                "n_bars": 807,
+                "total_gross_pnl": -4243.580000000002,
+                "total_net_pnl": -5761.391960047202,
+                "trades": 20,
+                "win_rate": 0.1
+              }
+            }
+          },
+          "rolling": {
+            "consistency": {
+              "is_consistent": false,
+              "n_positive": 0,
+              "n_subintervals": 4,
+              "note": "0/4 (0.0%) 个子区间净收益为正（阈值40%）。 占比偏低，结果可能对子区间划分敏感，不建议直接采信全区间汇总数字。",
+              "positive_ratio": 0.0
+            },
+            "n_subintervals": 4,
+            "return_t_test": {
+              "is_significant_05": false,
+              "mean": -0.09786156861105087,
+              "n_observations": 4,
+              "note": "均值=-0.097862，t=-2.747（自由度3，5%水平双侧临界值3.182）。",
+              "std": 0.07124579772158993,
+              "t_statistic": -2.747153424921101
+            },
+            "subintervals": [
+              {
+                "end": "2026-12-03T11:58:59.999000+00:00",
+                "net_pnl": -6428.7907280000245,
+                "start": "2026-12-02T11:58:59.999000+00:00",
+                "trades": 53
+              },
+              {
+                "end": "2026-12-04T11:58:59.999000+00:00",
+                "net_pnl": -5038.128986000018,
+                "start": "2026-12-03T11:58:59.999000+00:00",
+                "trades": 55
+              },
+              {
+                "end": "2026-12-05T11:58:59.999000+00:00",
+                "net_pnl": -9429.238239000004,
+                "start": "2026-12-04T11:58:59.999000+00:00",
+                "trades": 60
+              },
+              {
+                "end": "2026-12-06T06:40:59.999000+00:00",
+                "net_pnl": -284.9182180000033,
+                "start": "2026-12-05T11:58:59.999000+00:00",
+                "trades": 38
+              }
+            ],
+            "total_net_pnl": -21181.076171000048,
+            "total_trades": 206,
+            "win_rate_test": {
+              "is_significant_05": false,
+              "n_trades": 206,
+              "n_wins": 29,
+              "note": "胜率 14.08%，z=-10.312（5%水平临界值 1.96）。",
+              "win_rate": 0.1407766990291262,
+              "z_score": -10.311648611515942
+            },
+            "window_hours": 24.0
+          }
+        },
+        "sma_crossover": {
+          "full": {
+            "total_cost": 3079.7921014445,
+            "total_gross_pnl": -3855.3400000000256,
+            "total_net_pnl": -6935.132101444526,
+            "trades": 43,
+            "win_rate_test": {
+              "is_significant_05": false,
+              "n_trades": 43,
+              "n_wins": 12,
+              "note": "胜率 27.91%，z=-2.897（5%水平临界值 1.96）。",
+              "win_rate": 0.27906976744186046,
+              "z_score": -2.897472836319489
+            },
+            "wins": 12
+          },
+          "overfit_hints": [
+            "滚动一致性不足：1/4 (25.0%) 个子区间净收益为正（阈值40%）。 占比偏低，结果可能对子区间划分敏感，不建议直接采信全区间汇总数字。"
+          ],
+          "regime": {
+            "notes": [],
+            "per_regime": {
+              "range_high_vol": {
+                "n_bars": 728,
+                "total_gross_pnl": -2268.649999999994,
+                "total_net_pnl": -2736.199940638994,
+                "trades": 7,
+                "win_rate": 0.42857142857142855
+              },
+              "range_low_vol": {
+                "n_bars": 2900,
+                "total_gross_pnl": -4519.300000000003,
+                "total_net_pnl": -6242.116725695703,
+                "trades": 24,
+                "win_rate": 0.20833333333333334
+              },
+              "trend_high_vol": {
+                "n_bars": 536,
+                "total_gross_pnl": -2435.9100000000035,
+                "total_net_pnl": -2764.648139258503,
+                "trades": 5,
+                "win_rate": 0.2
+              },
+              "trend_low_vol": {
+                "n_bars": 807,
+                "total_gross_pnl": -6320.1500000000015,
+                "total_net_pnl": -6622.442630918401,
+                "trades": 4,
+                "win_rate": 0.0
+              }
+            }
+          },
+          "rolling": {
+            "consistency": {
+              "is_consistent": false,
+              "n_positive": 1,
+              "n_subintervals": 4,
+              "note": "1/4 (25.0%) 个子区间净收益为正（阈值40%）。 占比偏低，结果可能对子区间划分敏感，不建议直接采信全区间汇总数字。",
+              "positive_ratio": 0.25
+            },
+            "n_subintervals": 4,
+            "return_t_test": {
+              "is_significant_05": false,
+              "mean": -0.02905731299496911,
+              "n_observations": 4,
+              "note": "均值=-0.029057，t=-0.672（自由度3，5%水平双侧临界值3.182）。",
+              "std": 0.08645023399870115,
+              "t_statistic": -0.6722321421456343
+            },
+            "subintervals": [
+              {
+                "end": "2026-12-03T11:58:59.999000+00:00",
+                "net_pnl": -2390.3793240000064,
+                "start": "2026-12-02T11:58:59.999000+00:00",
+                "trades": 11
+              },
+              {
+                "end": "2026-12-04T11:58:59.999000+00:00",
+                "net_pnl": -1076.7994030000043,
+                "start": "2026-12-03T11:58:59.999000+00:00",
+                "trades": 12
+              },
+              {
+                "end": "2026-12-05T11:58:59.999000+00:00",
+                "net_pnl": -6948.758103000009,
+                "start": "2026-12-04T11:58:59.999000+00:00",
+                "trades": 13
+              },
+              {
+                "end": "2026-12-06T06:40:59.999000+00:00",
+                "net_pnl": 3256.4513489999913,
+                "start": "2026-12-05T11:58:59.999000+00:00",
+                "trades": 5
+              }
+            ],
+            "total_net_pnl": -7159.485481000029,
+            "total_trades": 41,
+            "win_rate_test": {
+              "is_significant_05": false,
+              "n_trades": 41,
+              "n_wins": 11,
+              "note": "胜率 26.83%，z=-2.967（5%水平临界值 1.96）。",
+              "win_rate": 0.2682926829268293,
+              "z_score": -2.967301475883515
+            },
+            "window_hours": 24.0
+          }
+        }
+      }
+    },
+    "ETHUSDT": {
+      "data": {
+        "data_hash": "65501cb94146f713b3aa6459f1f1e664f6982a4e36d7193c5ada971ee20edc13",
+        "end": "2026-12-06T06:40:59.999000+00:00",
+        "n_bars": 5211,
+        "n_funding": 395,
+        "start": "2026-12-02T11:58:59.999000+00:00"
+      },
+      "strategies": {
+        "buy_and_hold": {
+          "full": {
+            "total_cost": 2.970580980599948,
+            "total_gross_pnl": -292.6700000000001,
+            "total_net_pnl": -295.6405809806,
+            "trades": 1,
+            "win_rate_test": {
+              "is_significant_05": false,
+              "n_trades": 1,
+              "n_wins": 0,
+              "note": "胜率 0.00%，z=-1.000（5%水平临界值 1.96）。",
+              "win_rate": 0.0,
+              "z_score": -1.0
+            },
+            "wins": 0
+          },
+          "overfit_hints": [
+            "全区间成交样本过少（n=1 < 30），胜率/均值类统计结论不可靠。"
+          ],
+          "regime": {
+            "notes": [],
+            "per_regime": {
+              "range_high_vol": {
+                "n_bars": 451,
+                "total_gross_pnl": -190.61000000000013,
+                "total_net_pnl": -193.10038350140013,
+                "trades": 1,
+                "win_rate": 0.0
+              },
+              "range_low_vol": {
+                "n_bars": 2909,
+                "total_gross_pnl": -286.02,
+                "total_net_pnl": -288.96658479319996,
+                "trades": 1,
+                "win_rate": 0.0
+              },
+              "trend_high_vol": {
+                "n_bars": 479,
+                "total_gross_pnl": -165.33999999999992,
+                "total_net_pnl": -167.84999362619993,
+                "trades": 1,
+                "win_rate": 0.0
+              },
+              "trend_low_vol": {
+                "n_bars": 1132,
+                "total_gross_pnl": -262.6199999999999,
+                "total_net_pnl": -265.4557069379999,
+                "trades": 1,
+                "win_rate": 0.0
+              }
+            }
+          },
+          "rolling": {
+            "consistency": {
+              "is_consistent": true,
+              "n_positive": 2,
+              "n_subintervals": 4,
+              "note": "2/4 (50.0%) 个子区间净收益为正（阈值40%）。",
+              "positive_ratio": 0.5
+            },
+            "n_subintervals": 4,
+            "return_t_test": {
+              "is_significant_05": false,
+              "mean": -0.041158420477934374,
+              "n_observations": 4,
+              "note": "均值=-0.041158，t=-1.171（自由度3，5%水平双侧临界值3.182）。",
+              "std": 0.07032199592103,
+              "t_statistic": -1.1705703155568663
+            },
+            "subintervals": [
+              {
+                "end": "2026-12-03T11:58:59.999000+00:00",
+                "net_pnl": -162.53318499999997,
+                "start": "2026-12-02T11:58:59.999000+00:00",
+                "trades": 1
+              },
+              {
+                "end": "2026-12-04T11:58:59.999000+00:00",
+                "net_pnl": 43.93691599999991,
+                "start": "2026-12-03T11:58:59.999000+00:00",
+                "trades": 1
+              },
+              {
+                "end": "2026-12-05T11:58:59.999000+00:00",
+                "net_pnl": -166.96850299999986,
+                "start": "2026-12-04T11:58:59.999000+00:00",
+                "trades": 1
+              },
+              {
+                "end": "2026-12-06T06:40:59.999000+00:00",
+                "net_pnl": 13.2827639999998,
+                "start": "2026-12-05T11:58:59.999000+00:00",
+                "trades": 1
+              }
+            ],
+            "total_net_pnl": -272.28200800000013,
+            "total_trades": 4,
+            "win_rate_test": {
+              "is_significant_05": false,
+              "n_trades": 4,
+              "n_wins": 2,
+              "note": "胜率 50.00%，z=0.000（5%水平临界值 1.96）。",
+              "win_rate": 0.5,
+              "z_score": 0.0
+            },
+            "window_hours": 24.0
+          }
+        },
+        "momentum_reversal": {
+          "full": {
+            "total_cost": 525.6929839062,
+            "total_gross_pnl": -65.24999999999864,
+            "total_net_pnl": -590.9429839061986,
+            "trades": 245,
+            "win_rate_test": {
+              "is_significant_05": false,
+              "n_trades": 245,
+              "n_wins": 29,
+              "note": "胜率 11.84%，z=-11.947（5%水平临界值 1.96）。",
+              "win_rate": 0.11836734693877551,
+              "z_score": -11.946991765498877
+            },
+            "wins": 29
+          },
+          "overfit_hints": [
+            "滚动一致性不足：1/4 (25.0%) 个子区间净收益为正（阈值40%）。 占比偏低，结果可能对子区间划分敏感，不建议直接采信全区间汇总数字。"
+          ],
+          "regime": {
+            "notes": [],
+            "per_regime": {
+              "range_high_vol": {
+                "n_bars": 451,
+                "total_gross_pnl": -73.36000000000058,
+                "total_net_pnl": -97.45520056590058,
+                "trades": 12,
+                "win_rate": 0.3333333333333333
+              },
+              "range_low_vol": {
+                "n_bars": 2909,
+                "total_gross_pnl": -55.5300000000002,
+                "total_net_pnl": -354.7128290884002,
+                "trades": 140,
+                "win_rate": 0.10714285714285714
+              },
+              "trend_high_vol": {
+                "n_bars": 479,
+                "total_gross_pnl": -222.3800000000001,
+                "total_net_pnl": -249.9637188085001,
+                "trades": 14,
+                "win_rate": 0.21428571428571427
+              },
+              "trend_low_vol": {
+                "n_bars": 1132,
+                "total_gross_pnl": -35.96999999999957,
+                "total_net_pnl": -123.95789544789957,
+                "trades": 40,
+                "win_rate": 0.1
+              }
+            }
+          },
+          "rolling": {
+            "consistency": {
+              "is_consistent": false,
+              "n_positive": 1,
+              "n_subintervals": 4,
+              "note": "1/4 (25.0%) 个子区间净收益为正（阈值40%）。 占比偏低，结果可能对子区间划分敏感，不建议直接采信全区间汇总数字。",
+              "positive_ratio": 0.25
+            },
+            "n_subintervals": 4,
+            "return_t_test": {
+              "is_significant_05": false,
+              "mean": -0.0898380754264799,
+              "n_observations": 4,
+              "note": "均值=-0.089838，t=-1.522（自由度3，5%水平双侧临界值3.182）。",
+              "std": 0.1180465665740339,
+              "t_statistic": -1.5220785836263555
+            },
+            "subintervals": [
+              {
+                "end": "2026-12-03T11:58:59.999000+00:00",
+                "net_pnl": -190.6383409999997,
+                "start": "2026-12-02T11:58:59.999000+00:00",
+                "trades": 65
+              },
+              {
+                "end": "2026-12-04T11:58:59.999000+00:00",
+                "net_pnl": -90.27358699999957,
+                "start": "2026-12-03T11:58:59.999000+00:00",
+                "trades": 69
+              },
+              {
+                "end": "2026-12-05T11:58:59.999000+00:00",
+                "net_pnl": -373.55626599999914,
+                "start": "2026-12-04T11:58:59.999000+00:00",
+                "trades": 82
+              },
+              {
+                "end": "2026-12-06T06:40:59.999000+00:00",
+                "net_pnl": 62.723710999999646,
+                "start": "2026-12-05T11:58:59.999000+00:00",
+                "trades": 26
+              }
+            ],
+            "total_net_pnl": -591.7444829999988,
+            "total_trades": 242,
+            "win_rate_test": {
+              "is_significant_05": false,
+              "n_trades": 242,
+              "n_wins": 28,
+              "note": "胜率 11.57%，z=-11.957（5%水平临界值 1.96）。",
+              "win_rate": 0.11570247933884298,
+              "z_score": -11.956532845517984
+            },
+            "window_hours": 24.0
+          }
+        },
+        "sma_crossover": {
+          "full": {
+            "total_cost": 98.8370697153,
+            "total_gross_pnl": 34.950000000000045,
+            "total_net_pnl": -63.88706971529996,
+            "trades": 46,
+            "win_rate_test": {
+              "is_significant_05": false,
+              "n_trades": 46,
+              "n_wins": 13,
+              "note": "胜率 28.26%，z=-2.949（5%水平临界值 1.96）。",
+              "win_rate": 0.2826086956521739,
+              "z_score": -2.948839123097943
+            },
+            "wins": 13
+          },
+          "overfit_hints": [],
+          "regime": {
+            "notes": [],
+            "per_regime": {
+              "range_high_vol": {
+                "n_bars": 451,
+                "total_gross_pnl": 0.6100000000001273,
+                "total_net_pnl": -3.1606012781998736,
+                "trades": 2,
+                "win_rate": 0.5
+              },
+              "range_low_vol": {
+                "n_bars": 2909,
+                "total_gross_pnl": -71.78999999999951,
+                "total_net_pnl": -132.1991073445995,
+                "trades": 28,
+                "win_rate": 0.25
+              },
+              "trend_high_vol": {
+                "n_bars": 479,
+                "total_gross_pnl": -191.15999999999963,
+                "total_net_pnl": -199.4958820341996,
+                "trades": 4,
+                "win_rate": 0.5
+              },
+              "trend_low_vol": {
+                "n_bars": 1132,
+                "total_gross_pnl": -115.30000000000041,
+                "total_net_pnl": -135.0286030285004,
+                "trades": 9,
+                "win_rate": 0.1111111111111111
+              }
+            }
+          },
+          "rolling": {
+            "consistency": {
+              "is_consistent": true,
+              "n_positive": 2,
+              "n_subintervals": 4,
+              "note": "2/4 (50.0%) 个子区间净收益为正（阈值40%）。",
+              "positive_ratio": 0.5
+            },
+            "n_subintervals": 4,
+            "return_t_test": {
+              "is_significant_05": false,
+              "mean": 0.0029863678962706664,
+              "n_observations": 4,
+              "note": "均值=0.002986，t=0.077（自由度3，5%水平双侧临界值3.182）。",
+              "std": 0.07767432607430236,
+              "t_statistic": 0.07689459431972262
+            },
+            "subintervals": [
+              {
+                "end": "2026-12-03T11:58:59.999000+00:00",
+                "net_pnl": -75.63409200000038,
+                "start": "2026-12-02T11:58:59.999000+00:00",
+                "trades": 14
+              },
+              {
+                "end": "2026-12-04T11:58:59.999000+00:00",
+                "net_pnl": 34.86381400000041,
+                "start": "2026-12-03T11:58:59.999000+00:00",
+                "trades": 12
+              },
+              {
+                "end": "2026-12-05T11:58:59.999000+00:00",
+                "net_pnl": -110.49197000000011,
+                "start": "2026-12-04T11:58:59.999000+00:00",
+                "trades": 13
+              },
+              {
+                "end": "2026-12-06T06:40:59.999000+00:00",
+                "net_pnl": 134.24149499999987,
+                "start": "2026-12-05T11:58:59.999000+00:00",
+                "trades": 5
+              }
+            ],
+            "total_net_pnl": -17.020753000000205,
+            "total_trades": 44,
+            "win_rate_test": {
+              "is_significant_05": false,
+              "n_trades": 44,
+              "n_wins": 12,
+              "note": "胜率 27.27%，z=-3.015（5%水平临界值 1.96）。",
+              "win_rate": 0.2727272727272727,
+              "z_score": -3.0151134457776365
+            },
+            "window_hours": 24.0
+          }
+        }
+      }
+    }
+  }
+}
