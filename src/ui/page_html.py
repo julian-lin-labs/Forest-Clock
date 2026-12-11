@@ -57,7 +57,38 @@ table td,table th{padding:6px 7px}
 @media(max-width:820px){.two,.three{grid-template-columns:1fr}.price{font-size:32px}canvas{height:300px}.nav{display:none}.wrap{padding:10px}.hdr{padding:8px 10px}
  .bnav{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:6;background:var(--card);border-top:1px solid var(--bd);padding-bottom:env(safe-area-inset-bottom)}
  .bnav a{flex:1;text-align:center;padding:10px 0 8px;color:var(--mu);text-decoration:none;font-size:12px;font-weight:600}.bnav a.on{color:var(--ac)}.bnav a i{display:block;font-style:normal;font-size:18px;line-height:1.1}}
-</style></head><body>
+</style>
+<script>
+(async function() {
+  const panel = document.createElement('div');
+  panel.id = 'health-panel';
+  panel.style = 'position:fixed;right:8px;bottom:8px;max-width:300px;max-height:60vh;overflow:auto;background:var(--card);border:1px solid var(--bd);border-radius:8px;padding:8px;font-size:12px;z-index:100;box-shadow:var(--sh);display:none';
+  panel.innerHTML = '<b>源健康</b> <button onclick="document.getElementById('health-panel').style.display='none'" style="float:right;font-size:10px;padding:0 4px">×</button><pre id="health-json" style="margin:4px 0;white-space:pre-wrap;font-size:11px"></pre>';
+  document.body.appendChild(panel);
+  // 显示/隐藏切换按钮加在 header
+  const toggle = document.createElement('button');
+  toggle.textContent = '健康';
+  toggle.style = 'margin-left:8px;padding:2px 8px;font-size:11px';
+  toggle.onclick = () => { panel.style.display = panel.style.display === 'none' ? 'block' : 'none'; };
+  const nav = document.querySelector('.nav');
+  if (nav) nav.appendChild(toggle);
+  async function refresh() {
+    try {
+      const r = await fetch('/api/health');
+      const d = await r.json();
+      const h = d.health || {};
+      const lines = Object.entries(h).map(([k,v]) => `${k}: ${v.status||'?'}${v.err?' ['+v.err+']':''}`);
+      document.getElementById('health-json').textContent = lines.join('\n');
+    } catch (e) {
+      document.getElementById('health-json').textContent = 'fetch failed: ' + e;
+    }
+  }
+  setInterval(refresh, 15000);
+  refresh();
+})();
+</script>
+</head><body>
+<div id="health-panel-anchor"></div>
 <div class="hdr"><span class="brand">Forest Clock · 森林时钟</span>
  <div class="nav" id="nav"></div>
  <div class="chips"><button class="btn" id="refresh" title="手动拉取最新行情/巨鲸/链上数据">⟳ 刷新</button><span class="chip" id="cPhase">启动中</span><span class="chip" id="cTg"></span><span class="chip" id="cAcc" style="cursor:pointer" title="点击测试连接">连接…</span></div></div>

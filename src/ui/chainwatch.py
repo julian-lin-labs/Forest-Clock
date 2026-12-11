@@ -54,13 +54,14 @@ class ChainWatch:
 
     def __init__(self, eth_addrs: dict[str, str], btc_addrs: dict[str, str],
                  db_path: str, on_event=None, poll_sec: int = POLL_SEC,
-                 price_fn=None) -> None:
+                 price_fn=None, health_cb=None) -> None:
         # eth_addrs/btc_addrs: {label: address}，label 如 "噪音1"
         self.eth_addrs = eth_addrs
         self.btc_addrs = btc_addrs
         self._on_event = on_event
         self.poll_sec = poll_sec
         self._price_fn = price_fn      # price_fn("BTCUSDT"|"ETHUSDT") -> float
+        self._health_cb = health_cb
         self._lock = threading.RLock()
         self._stop = threading.Event()
         self._es_key = _load_etherscan_key()
@@ -200,8 +201,17 @@ class ChainWatch:
                     first = False
                 else:
                     self._tick()
-            except Exception:
-                pass
+                if self._health_cb:
+                    try:
+                        self._health_cb("chainwatch", True, None)
+                    except Exception:
+                        pass
+            except Exception as e:
+                if self._health_cb:
+                    try:
+                        self._health_cb("chainwatch", False, f"{type(e).__name__}: {str(e)[:80]}")
+                    except Exception:
+                        pass
             self._stop.wait(self.poll_sec)
 
     def start(self) -> threading.Thread:

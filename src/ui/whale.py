@@ -46,7 +46,8 @@ class HyperliquidWhale:
                  on_event=None, label: str = "巨鲸",
                  move_threshold_usd: float = MOVE_THRESHOLD_USD,
                  notify_tg: bool = True, notify_email: bool = True, digest: bool = True,
-                 joined_at: float | None = None, joined_account_value: float | None = None) -> None:
+                 joined_at: float | None = None, joined_account_value: float | None = None,
+                 health_cb=None) -> None:
         self.address = address
         self.label = label
         self.poll_sec = poll_sec
@@ -63,6 +64,7 @@ class HyperliquidWhale:
         self.last_change: dict = {}        # coin -> 最近变动信息
         self._prev_positions: dict[str, float] = {}   # coin -> szi（上次快照，用于对比）
         self._primed = False               # 首轮只登记不推送（避免重启后把既有持仓误报为「新开仓」）
+        self._health_cb = health_cb        # 可选健康上报回调 (key, ok, err)
 
     def to_config(self) -> dict:
         """导出该地址的配置（用于持久化到 watchlist.json）。"""
@@ -78,7 +80,7 @@ class HyperliquidWhale:
         }
 
     @classmethod
-    def from_config(cls, cfg: dict, on_event=None) -> "HyperliquidWhale":
+    def from_config(cls, cfg: dict, on_event=None, health_cb=None) -> "HyperliquidWhale":
         """从配置字典创建实例。"""
         return cls(
             address=cfg.get("address", ""),
@@ -91,6 +93,7 @@ class HyperliquidWhale:
             digest=cfg.get("digest", True),
             joined_at=cfg.get("joined_at"),
             joined_account_value=cfg.get("joined_account_value"),
+            health_cb=health_cb,
         )
 
     # ---------- 采集 ----------
@@ -231,6 +234,11 @@ class HyperliquidWhale:
     def run(self) -> None:
         while not self._stop.is_set():
             self._tick()
+            if self._health_cb:
+                try:
+                    self._health_cb(f"whale:{self.address}", True, None)
+                except Exception:
+                    pass
             self._stop.wait(self.poll_sec)
 
     def start(self) -> threading.Thread:
@@ -295,9 +303,10 @@ class WhaleWatchlist:
     配置持久化到 WATCHLIST_PATH（JSON 文件），重启后自动恢复。
     """
 
-    def __init__(self, path: str, on_event=None) -> None:
+    def __init__(self, path: str, on_event=None, health_cb=None) -> None:
         self.path = path or os.path.join(os.path.dirname(os.path.abspath(__file__)), "watchlist.json")
         self.on_event = on_event
+        self._health_cb = health_cb
         self._lock = threading.RLock()
         self.whales: dict[str, HyperliquidWhale] = {}   # address -> HyperliquidWhale
         self._load()
@@ -314,7 +323,7 @@ class WhaleWatchlist:
                 if not addr:
                     continue
                 with self._lock:
-                    w = HyperliquidWhale.from_config(item, self.on_event)
+                    w = HyperliquidWhale.from_config(item, self.on_event, self._health_cb)
                     self.whales[addr] = w
                     try:
                         w.start()  # 启动后台采集线程（否则重启后无数据）

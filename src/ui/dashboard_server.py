@@ -616,12 +616,15 @@ class Engine:
         self.watchlist = WhaleWatchlist(
             _wl_path,
             on_event=self._on_whale_event,
+            health_cb=lambda k, ok, err=None: self.sethealth(k, ok, err),
         )
         # 链上地址监控（噪音1/噪音2，ETH + BTC），每次变动多渠道推送
         self.chain = ChainWatch(
             eth_addrs=CHAIN_ETH_ADDRS, btc_addrs=CHAIN_BTC_ADDRS,
             db_path=str(dirp / "chain_txs.db"), on_event=self._on_chain_event,
-            poll_sec=CHAIN_POLL_SEC, price_fn=lambda s: float(self.bn.ticker(s)["price"]))
+            poll_sec=CHAIN_POLL_SEC, price_fn=lambda s: float(self.bn.ticker(s)["price"]),
+            health_cb=lambda k, ok, err=None: self.sethealth(k, ok, err),
+        )
         self.db = DB(dirp / "history.db")
         # 用户自定义：我的模拟持仓（手动登记）+ 关注的股票列表（可增删）
         self.mypos = JsonStore(dirp / "my_positions.json", {"rows": []})
@@ -640,6 +643,18 @@ class Engine:
         self.last_round: dict = {}     # (sym, level) -> 上次关口告警时间
         self.prev_price: dict = {}     # sym -> 上一 tick 价格（判断跨越）
         self.status = {"phase": "启动中", "last_cycle": 0, "errors": {}, "health": {}}
+        # 健康超时阈值（秒），key 为 health key 的前缀或完整匹配；默认 2×poll_sec
+        self.health_timeouts = {
+            "whale": 180,         # POLL_SEC=60，给 3 倍余量
+            "chainwatch": 180,    # CHAIN_POLL_SEC=60
+            "market_tick": 30,
+            "cycle": 1800,        # CYCLE_SEC=600，给 3 倍
+            "news": 1800,         # NEWS_SEC=600
+            "digest": 7200,       # 整点推送 1h
+            "stocks": 300,
+            "equity": 300,
+            "warmup": 60,
+        }
         self.long_hour: dict = {}
         self.stats_cache: dict = {}
         self.stop_flag = False
@@ -667,7 +682,35 @@ class Engine:
                 h["last_err_ts"] = now
                 h["err_count"] = h.get("err_count", 0) + 1
 
-    # ---------- 持久化（仓位状态；历史在 SQLite） ----------
+    def _health_status_for(self, key: str, h: dict) -> dict:
+        """返回带 status 字段的健康字典：PASS/STALE/UNREACHABLE/RATE-LIMITED..."""
+        now = time.time()
+        # 匹配超时阈值：优先精确匹配，再前缀匹配
+        timeout = None
+        if key in self.health_timeouts:
+            timeout = self.health_timeouts[key]
+        else:
+            for prefix, t in self.health_timeouts.items():
+                if key.startswith(prefix):
+                    timeout = t
+                    break
+        if timeout is None:
+            timeout = 1800  # 默认 30 分钟
+        last_ok = h.get("last_ok_ts", 0)
+        if h.get("ok") and (now - last_ok) > timeout:
+            status = "STALE"
+            ok = False
+        else:
+            status = "PASS"
+            ok = h.get("ok", True)
+        return {
+            "ok": ok,
+            "status": status,
+            "err": h.get("err"),
+            "last_ok_ts": h.get("last_ok_ts"),
+            "last_err_ts": h.get("last_err_ts"),
+            "err_count": h.get("err_count", 0),
+        }
     def _load(self) -> None:
         try:
             s = json.loads((self.dir / "state.json").read_text(encoding="utf-8"))
@@ -1382,6 +1425,7 @@ class Engine:
         while not self.stop_flag:
             try:
                 self.snapshot_equity()
+                self.sethealth("equity", True)
             except Exception:
                 self.sethealth("equity", False, "snapshot_equity 失败")
             time.sleep(60)
@@ -1403,6 +1447,7 @@ class Engine:
 
     def _stock_loop(self) -> None:
         while not self.stop_flag:
+            any_err = False
             for s in self.stock_list():
                 try:
                     d = self.yh.chart(s, "1d", ttl=45)
@@ -1412,13 +1457,17 @@ class Engine:
                                            "chg_pct": (price / prev - 1) * 100 if price and prev else None,
                                            "spark": [b[4] for b in d["bars"]][-80:], "ts": time.time(), "err": ""}
                     if price:
-                        self._stock_fast_alert(s, price)   # 关注股票急涨急跌（复用同一窗口/冷却/通知）
+                        self._stock_fast_alert(s, price)
                 except Exception as e:
+                    any_err = True
                     with self.lock:
                         self.stock_q.setdefault(s, {"price": None, "prev": None, "chg_pct": None, "spark": [], "open_now": False})
                         self.stock_q[s]["err"] = str(e)[:60]
                 time.sleep(0.6)
-            self.sethealth("stocks", True)
+            if any_err:
+                self.sethealth("stocks", False, "部分股票抓取失败")
+            else:
+                self.sethealth("stocks", True)
             time.sleep(45)
 
     def _cycle_loop(self) -> None:
@@ -1510,8 +1559,10 @@ class Engine:
                                  "price0": v["price"], "t": v["t"], "m": v["m"], "H": v["H"], "ts": v["ts"],
                                  "members": [{"name": n, "p": pp, "w": w} for n, pp, w in zip(m.names, v["ps"], v["w"])]})
                 preds[k] = base
+            status_with_health = dict(self.status)
+            status_with_health["health"] = {k: self._health_status_for(k, v) for k, v in self.status["health"].items()}
             return clean({
-                "ts": time.time(), "status": self.status, "prices": prices, "positions": positions, "preds": preds,
+                "ts": time.time(), "status": status_with_health, "prices": prices, "positions": positions, "preds": preds,
                 "news": {"items": self.news.items[:30], "stock_items": self.news.stock_items[:30],
                          "highlights": self.news.highlights(), "sources": self.news.status},
                 "stocks": {"list": self.stock_list(), "q": self.stock_q}, "telegram": self.notify.status(),
@@ -1926,7 +1977,9 @@ class Handler(BaseHTTPRequestHandler):
                                         "user": info["user"] or None, "peer": info["peer"], "funnel": False, "version": VERSION,
                                         "server_ts": time.time()})
             if u.path == "/api/health":
-                return self._json(200, eng.status)
+                health = {k: eng._health_status_for(k, v) for k, v in eng.status["health"].items()}
+                return self._json(200, {"phase": eng.status["phase"], "last_cycle": eng.status["last_cycle"],
+                                        "errors": eng.status["errors"], "health": health})
             if u.path == "/api/data_quality":
                 return self._json(200, eng.data_quality())
             if u.path == "/api/state":
