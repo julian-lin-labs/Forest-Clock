@@ -148,8 +148,12 @@ class HyperliquidWhale:
 
     # ---------- 异动检测 ----------
 
-    def _detect_change(self, positions: list[dict]) -> list[dict]:
-        """对比前后 szi，识别新开仓/平仓/反转/增减仓；仅返回超阈值的有效异动。"""
+    def _detect_change(self, positions: list[dict], fills: list[dict]) -> list[dict]:
+        """对比前后 szi，识别新开仓/平仓/方向反转/增减仓；仅返回超阈值的有效异动。
+
+        平仓/方向反转时，成交价从同币种最近的反向成交（fills）按量加权取均价；
+        取不到时再回退到该币种上一快照的开仓价，避免把 0.0 当成成交价推送。
+        """
         cur = {p["coin"]: p for p in positions}
         events = []
         for coin, p in cur.items():
@@ -165,17 +169,24 @@ class HyperliquidWhale:
                 kind = "方向反转"
             else:
                 kind = "加仓" if abs(p["szi"]) > abs(prev) else "减仓"
+            entry_px = p["entry_px"]
+            if kind in ("平仓", "方向反转"):
+                info = self._open_time_for(fills, coin, "多" if p["side"] == "空" else "空")
+                if info and info.get("open_sz", 0) > 0:
+                    entry_px = info["avg_px"]
             events.append({"kind": kind, "coin": coin, "side": p["side"], "label": self.label,
                            "szi": p["szi"], "prev_szi": prev, "delta_szi": delta,
-                           "entry_px": p["entry_px"], "notional": p["notional"],
+                           "entry_px": entry_px, "notional": p["notional"],
                            "leverage": p.get("leverage"), "upnl": p.get("upnl", 0.0),
                            "liq_px": p.get("liq_px"),
-                           "delta_usd": abs(delta) * p["entry_px"], "ts": time.time()})
+                           "delta_usd": abs(delta) * entry_px, "ts": time.time()})
         for coin, prev in self._prev_positions.items():
             if coin not in cur and prev != 0:
+                info = self._open_time_for(fills, coin, "多" if cur.get(coin, {}).get("side") == "空" else "空") if coin in cur else None
+                close_px = info["avg_px"] if (info and info.get("open_sz", 0) > 0) else 0.0
                 events.append({"kind": "平仓", "coin": coin, "side": "-", "label": self.label,
-                               "szi": 0.0, "prev_szi": prev, "delta_szi": -prev, "entry_px": 0.0,
-                               "notional": 0.0, "delta_usd": 0.0, "ts": time.time()})
+                               "szi": 0.0, "prev_szi": prev, "delta_szi": -prev, "entry_px": close_px,
+                               "notional": 0.0, "delta_usd": abs(prev) * close_px, "ts": time.time()})
         return events
 
     # ---------- 主循环 ----------
@@ -193,7 +204,7 @@ class HyperliquidWhale:
                     p["open_ms"] = info["open_ms"]
                     p["open_avg_px"] = info["avg_px"]
             first = not self._primed
-            events = self._detect_change(state["positions"])
+            events = self._detect_change(state["positions"], fills)
             # 事件时间用真实开/加仓成交时间（有则用），否则用采集时刻
             now_s = time.time()
             open_ms_map = {p["coin"]: p.get("open_ms") for p in state["positions"]}

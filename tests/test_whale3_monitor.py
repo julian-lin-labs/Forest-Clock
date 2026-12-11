@@ -22,9 +22,9 @@ def test_per_instance_move_threshold():
     w = HyperliquidWhale(address="0x0", label="巨鲸3号", move_threshold_usd=250_000.0)
     w._prev_positions = {"ETH": -10_000.0}
     # 增量 100 ETH × $1400 = $140,000 < $250,000 → 不报
-    assert w._detect_change([_pos("ETH", -10_100.0, 1400.0)]) == []
+    assert w._detect_change([_pos("ETH", -10_100.0, 1400.0)], []) == []
     # 增量 200 ETH × $1400 = $280,000 ≥ 门槛 → 报加仓
-    events = w._detect_change([_pos("ETH", -10_200.0, 1400.0)])
+    events = w._detect_change([_pos("ETH", -10_200.0, 1400.0)], [])
     assert len(events) == 1
     assert events[0]["kind"] == "加仓"
     assert events[0]["label"] ==  "巨鲸3号"
@@ -34,7 +34,7 @@ def test_default_threshold_unaffected():
     w = HyperliquidWhale(address="0x0", label="巨鲸默认")
     assert w.move_threshold_usd == 10_000.0
     w._prev_positions = {"BTC": 0.0}
-    events = w._detect_change([_pos("BTC", 1.0, 50_000.0)])
+    events = w._detect_change([_pos("BTC", 1.0, 50_000.0)], [])
     assert len(events) == 1 and events[0]["kind"] == "新开仓"
 
 
@@ -64,3 +64,35 @@ def test_whale3_threshold_defaults_differ_from_1_2():
     w1 = HyperliquidWhale(address="0x0", label="巨鲸1号")
     assert w3.move_threshold_usd == 250_000.0
     assert w1.move_threshold_usd == 10_000.0
+
+
+def test_平仓事件从_fills_取成交价而非_0():
+    """平仓/方向反转时，entry_px 应从同币种最近的反向成交取均价，避免 0.0。"""
+    w = HyperliquidWhale(address="0x0", label="测试", move_threshold_usd=10_000.0)
+    # 先持仓 BTC 多 1.0 @ 50000
+    w._prev_positions = {"BTC": 1.0}
+    # 全平仓：szi 为 0，side 保留原来的“多”
+    positions = [{"coin": "BTC", "szi": 0.0, "side": "多", "entry_px": 50000.0,
+                  "leverage": 5, "leverage_type": "cross", "upnl": 0.0, "liq_px": None,
+                  "notional": 0.0}]
+    fills = [
+        {"coin": "BTC", "dir": "Open Short", "px": 51000.0, "sz": "1.0", "time": 1000},
+        {"coin": "BTC", "dir": "Open Short", "px": 52000.0, "sz": "1.0", "time": 1000},
+    ]
+    events = w._detect_change(positions, fills)
+    assert len(events) == 1, events
+    e = events[0]
+    assert e["kind"] == "平仓", e
+    # 反向成交均价 = (51000*1 + 52000*1)/2 = 51500
+    assert abs(e["entry_px"] - 51500.0) < 1e-6, e
+    assert abs(e["delta_usd"] - 51500.0) < 1e-6, e
+    assert e["entry_px"] != 0.0 and e["delta_usd"] != 0.0, e
+
+    # 取不到反向成交时，回退到开仓价
+    w._prev_positions = {"ETH": 4.0}
+    events2 = w._detect_change([{"coin": "ETH", "szi": 0.0, "side": "多", "entry_px": 3000.0,
+                                 "leverage": 5, "leverage_type": "cross", "upnl": 0.0,
+                                 "liq_px": None, "notional": 0.0}], [])
+    assert len(events2) == 1, events2
+    assert events2[0]["entry_px"] == 3000.0, events2
+    assert events2[0]["delta_usd"] == abs(0.0 - 4.0) * 3000.0, events2

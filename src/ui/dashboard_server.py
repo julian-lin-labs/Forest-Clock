@@ -562,25 +562,6 @@ SYM = {"BTC": "BTCUSDT", "ETH": "ETHUSDT"}
 HZ_LABEL = {"short": "未来1小时", "long": "未来15天"}
 
 
-def new_pos(key: str) -> dict:
-    name, hz = key.split("_")
-    return {"key": key, "sym": SYM[name], "hz": hz, "side": 0, "qty": 0.0, "entry": 0.0, "entry_ms": 0,
-            "exit_ms": 0, "stop": 0.0, "entry_cost": 0.0, "realized": 0.0, "p_entry": None, "mu": None,
-            "sig": None, "trades": [], "flat_reason": "等待首个预测"}
-
-
-def clean(o):
-    if isinstance(o, float):
-        return o if math.isfinite(o) else None
-    if isinstance(o, dict):
-        return {k: clean(v) for k, v in o.items()}
-    if isinstance(o, (list, tuple)):
-        return [clean(v) for v in o]
-    return o
-
-
-def dir_label(d: int) -> str:
-    return "看多 ▲" if d > 0 else "看空 ▼" if d < 0 else "观望"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS predictions(
@@ -641,6 +622,8 @@ def clean(o):
 
 def dir_label(d: int) -> str:
     return "看多 ▲" if d > 0 else "看空 ▼" if d < 0 else "观望"
+
+
 
 
 
@@ -1265,7 +1248,7 @@ class Engine:
             self.db.run("INSERT OR IGNORE INTO alerts(key,ts) VALUES(?,?)", (key, now_ms()))
             if first or not n["tags"] or time.time() - n["ts"] > 6 * 3600:
                 continue
-            if n["sev"] == "高" or abs(n["impact"]) >= 30:
+            if n["sev"] == "高" and abs(n["impact"]) >= 30 or abs(n["impact"]) >= 50:
                 if sent < 5:
                     sent += 1
                     self.notify.send(f"📰 [{'/'.join(n['tags'])}] 严重度{n['sev']} 影响分{n['impact']:+d}\n{n['title']}\n"
