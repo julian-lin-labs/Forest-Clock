@@ -90,6 +90,7 @@ def _digest_with_stocks(stock_list, stock_q):
                  "realized": 0, "exit_ms": 0, "flat_reason": ""} for k in ds.KEYS}
     e.long_hour = {}
     e.last_alert = {}
+    e.status = {"phase": "运行中", "last_cycle": 0, "errors": {}, "health": {}}
     e.news = type("N", (), {"items": [], "highlights": lambda self: []})()
     # watchlist mock：digest() 会遍历 list()，每个条目需有 address/label，并支持 get(addr) 返回有 format_digest 的对象
     class _W:

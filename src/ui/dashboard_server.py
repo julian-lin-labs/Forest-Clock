@@ -53,7 +53,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from whale import HyperliquidWhale, WhaleWatchlist, MOVE_THRESHOLD_USD, format_event  # noqa: E402
 from chainwatch import ChainWatch, format_chain_event  # noqa: E402
 from market_client import HOSTS, YRANGES, Binance, Yahoo, clip, log  # noqa: E402
-from notifier import DND_START_H, DND_START_M, DND_END_H, DND_END_M, WEIXIN_TARGET, EMAIL_HOST, EMAIL_PORT, EMAIL_USER, EMAIL_PASS, EMAIL_TO, EMAIL_FROM_NAME, TG_FILE, tg_call, Notifier, setup_telegram  # noqa: E402
+from notifier import DND_START_H, DND_START_M, DND_END_H, DND_END_M, WEIXIN_TARGET, EMAIL_HOST, EMAIL_PORT, EMAIL_USER, EMAIL_PASS, EMAIL_TO, EMAIL_FROM_NAME, TG_FILE, tg_call, Notifier, setup_telegram, ENS_ETA  # noqa: E402
 from account import compute_accounts as _acct_compute_accounts, normalize_stock_list as _acct_normalize_stock_list, position_lines as _acct_position_lines  # noqa: E402
 
 # 急涨急跌/回撤/整关口告警阈值
@@ -639,7 +639,7 @@ class Engine:
         self.last_dip: dict = {}       # sym -> 上次回撤告警时间
         self.last_round: dict = {}     # (sym, level) -> 上次关口告警时间
         self.prev_price: dict = {}     # sym -> 上一 tick 价格（判断跨越）
-        self.status = {"phase": "启动中", "last_cycle": 0, "errors": {}}
+        self.status = {"phase": "启动中", "last_cycle": 0, "errors": {}, "health": {}}
         self.long_hour: dict = {}
         self.stats_cache: dict = {}
         self.stop_flag = False
@@ -651,6 +651,21 @@ class Engine:
                 self.status["errors"].pop(k, None)
             else:
                 self.status["errors"][k] = v
+
+    def sethealth(self, k: str, ok: bool, err: str | None = None) -> None:
+        """记录数据源/循环健康：ok / err / last_ok_ts / last_err_ts / err_count。"""
+        now = time.time()
+        with self.lock:
+            h = self.status["health"].setdefault(k, {"ok": True, "err": None, "last_ok_ts": 0.0,
+                                                      "last_err_ts": 0.0, "err_count": 0})
+            h["ok"] = ok
+            if ok:
+                h["err"] = None
+                h["last_ok_ts"] = now
+            else:
+                h["err"] = err or ""
+                h["last_err_ts"] = now
+                h["err_count"] = h.get("err_count", 0) + 1
 
     # ---------- 持久化（仓位状态；历史在 SQLite） ----------
     def _load(self) -> None:
@@ -1019,7 +1034,9 @@ class Engine:
                     send_email = (DIGEST_EMAIL_EVERY_H <= 1
                                   or lt.tm_hour % DIGEST_EMAIL_EVERY_H == 0)
                     self.notify.send(self.digest(), email=send_email)
+                self.sethealth("digest", True)
             except Exception as e:
+                self.sethealth("digest", False, f"{type(e).__name__}: {str(e)[:80]}")
                 log(f"整点推送异常：{type(e).__name__}: {str(e)[:80]}")
             time.sleep(15)
 
@@ -1087,6 +1104,20 @@ class Engine:
                 lines.extend(alerts)
             else:
                 lines.append(T["calm"])
+
+            # 🔌 源健康（断流后可定位是哪个源、从什么时候开始）
+            bad = [(k, v) for k, v in self.status["health"].items() if not v.get("ok")]
+            if bad:
+                lines.append("")
+                lines.append("⚠️ 源健康（部分异常）" if zh else "⚠️ Source health (some degraded)")
+                for k, v in bad:
+                    last_ok = v.get("last_ok_ts", 0)
+                    last_err = v.get("last_err_ts", 0)
+                    ok_ago = int(time.time() - last_ok) if last_ok else -1
+                    lines.append(f"• {k}: {v.get('err','')}（上次成功 {ok_ago}s 前，累计失败 {v.get('err_count',0)}）")
+            else:
+                lines.append("")
+                lines.append("✅ 所有数据源正常" if zh else "✅ All data sources healthy")
 
             # ⏱ 未来 1 小时 & 📅 未来 15 天
             for hz, header in (("short", T["h1"]), ("long", T["h15"])):
@@ -1241,7 +1272,9 @@ class Engine:
                 except Exception:
                     pass
                 self.news_alerts()
+                self.sethealth("news", True)
             except Exception as e:
+                self.sethealth("news", False, f"{type(e).__name__}: {str(e)[:80]}")
                 log(f"资讯刷新异常：{type(e).__name__}")
             time.sleep(NEWS_SEC)
 
@@ -1350,7 +1383,7 @@ class Engine:
             try:
                 self.snapshot_equity()
             except Exception:
-                pass
+                self.sethealth("equity", False, "snapshot_equity 失败")
             time.sleep(60)
 
     def snapshot_equity(self) -> None:
@@ -1385,6 +1418,7 @@ class Engine:
                         self.stock_q.setdefault(s, {"price": None, "prev": None, "chg_pct": None, "spark": [], "open_now": False})
                         self.stock_q[s]["err"] = str(e)[:60]
                 time.sleep(0.6)
+            self.sethealth("stocks", True)
             time.sleep(45)
 
     def _cycle_loop(self) -> None:
@@ -1394,7 +1428,9 @@ class Engine:
                     self.warm_up()
                 if self.hist5:
                     self.cycle()
+                    self.sethealth("cycle", True)
             except Exception as e:
+                self.sethealth("cycle", False, f"{type(e).__name__}: {str(e)[:80]}")
                 log(f"预测周期异常：{type(e).__name__}: {str(e)[:100]}")
             t = time.time()
             time.sleep(max(5.0, (t // CYCLE_SEC + 1) * CYCLE_SEC + 8 - t))
@@ -1404,8 +1440,12 @@ class Engine:
             self.warm_up()
         except Exception as e:
             self.seterr("warmup", str(e)[:80])
+            self.sethealth("warmup", False, str(e)[:80])
             log(f"预热失败：{e}")
+        else:
+            self.sethealth("warmup", True)
         self.tick()
+        self.sethealth("market_tick", True)
         for fn, name in ((self._news_loop, "news"), (self._cycle_loop, "cycle"), (self._stock_loop, "stocks"), (self._digest_loop, "digest")):
             threading.Thread(target=fn, daemon=True, name=name).start()
         threading.Thread(target=self._equity_loop, daemon=True, name="equity").start()
@@ -1414,7 +1454,9 @@ class Engine:
         while not self.stop_flag:
             try:
                 self.tick()
+                self.sethealth("market_tick", True)
             except Exception as e:
+                self.sethealth("market_tick", False, f"{type(e).__name__}: {str(e)[:80]}")
                 log(f"行情循环异常：{type(e).__name__}: {str(e)[:100]}")
             time.sleep(5)
 
@@ -1818,6 +1860,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, {"mode": info["mode"], "host": info["host"], "forwarded_host": info["xfh"], "proto": info["proto"],
                                         "user": info["user"] or None, "peer": info["peer"], "funnel": False, "version": VERSION,
                                         "server_ts": time.time()})
+            if u.path == "/api/health":
+                return self._json(200, eng.status)
             if u.path == "/api/state":
                 return self._json(200, eng.snapshot())
             if u.path == "/api/whale":
