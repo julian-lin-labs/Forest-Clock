@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Forest Clock · 森林时钟 实时行情</title>
+<style>
+:root{--bg:#f5f6fa;--card:#fff;--ink:#1a1c20;--muted:#7b8494;--line:#e4e8ee;--green:#079981;--red:#d94b57;--blue:#276ef1;--accent:#3b6fe0}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px -apple-system,'Segoe UI',sans-serif}
+header{padding:14px 20px;background:#fff;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap}
+.brand{font-size:18px;font-weight:700}.muted{color:var(--muted)}
+.lang-btn{border:1px solid var(--line);border-radius:6px;padding:6px 10px;cursor:pointer;background:#fff;font-size:12px}
+.lang-btn.active{background:var(--blue);color:#fff;border-color:var(--blue)}
+.wrap{max-width:1400px;margin:auto;padding:16px 20px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:16px}
+.card h2{font-size:15px;margin:0 0 12px;color:var(--ink)}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+select,button,input{border:1px solid var(--line);border-radius:8px;padding:8px 10px;font:inherit;background:#fff}
+button{cursor:pointer}button.primary{background:var(--blue);color:#fff;border-color:var(--blue)}
+.price{font-size:28px;font-weight:700}.pos{color:var(--green)}.neg{color:var(--red)}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.grid4{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+table{width:100%;border-collapse:collapse;font-size:12px}th,td{text-align:left;padding:8px 6px;border-bottom:1px solid var(--line)}
+canvas{width:100%;height:320px}
+.chip{display:inline-block;padding:4px 10px;border-radius:14px;font-size:12px;margin:2px}
+.chip.on{background:var(--blue);color:#fff}.chip.off{background:#f0f2f5;color:#666;cursor:pointer}
+.news-block{border:1px solid var(--line);border-radius:10px;padding:10px;margin-bottom:8px}
+.news-block .tag{padding:2px 8px;border-radius:8px;font-size:11px;font-weight:600}
+.news-block .high{background:#fce4ec;color:#c62828}.news-block .mid{background:#fff3e0;color:#e65100}.news-block .low{background:#e8f5e9;color:#2e7d32}
+.sim-card{border:1px solid var(--line);border-radius:10px;padding:12px;margin-bottom:10px}
+.chat{height:250px;overflow:auto;background:#fafbfc;border:1px solid var(--line);padding:10px;border-radius:8px}
+.msg{padding:8px;margin:6px 0;border-radius:8px;max-width:90%;white-space:pre-wrap}.msg.user{background:#e8f0ff;margin-left:auto}.msg.assistant{background:#fff;border:1px solid var(--line)}
+.pred-card{border:1px solid var(--line);border-radius:10px;padding:12px}.pred-card .big{font-size:20px;font-weight:700}
+.metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}.metric{background:#f8f9fa;padding:8px;border-radius:6px;font-size:12px}.metric b{display:block}
+@media(max-width:900px){.grid2{grid-template-columns:1fr}.grid4{grid-template-columns:repeat(2,1fr)}}
+</style></head><body>
+<header><div><span class="brand">Forest Clock</span> <span class="muted">实时行情 · 量化预测 · 模拟交易</span></div>
+<div class="row">
+  <button class="lang-btn active" id="langZh" onclick="setLang('zh')">中文</button>
+  <button class="lang-btn" id="langEn" onclick="setLang('en')">English</button>
+  <span id="connStatus" class="muted" style="font-size:12px;"></span>
+</div></header>
+<div class="wrap">
+
+<!-- 1. 实时行情与K线 -->
+<div class="card"><div class="row"><h2 data-i18n="livePrice">实时行情与 K 线</h2>
+<div class="row"><select id="symbol" onchange="loadKlines()"><option value="BTCUSDT">BTCUSDT</option><option value="ETHUSDT">ETHUSDT</option></select>
+<select id="interval" onchange="loadKlines()"><option value="1m">1m</option><option value="5m">5m</option><option value="15m">15m</option><option value="1h" selected>1h</option><option value="4h">4h</option><option value="1d">1d</option></select></div></div>
+<div class="grid2"><div>
+<div class="row"><div><div class="price" id="pxBTC">—</div><div class="muted" id="chgBTC">—</div></div>
+<div><div class="price" id="pxETH">—</div><div class="muted" id="chgETH">—</div></div></div>
+<canvas id="klineChart" width="800" height="320"></canvas>
+</div><div>
+<div class="grid4" id="kpiGrid"></div>
+</div></div></div>
+
+<!-- 2. 量化预测中心 -->
+<div class="card"><h2 data-i18n="predCenter">量化预测中心</h2>
+<div class="row" style="margin-bottom:10px;"><button class="primary" onclick="loadPredictions()" data-i18n="refreshBtn">立即刷新预测</button>
+<span class="muted" id="predStatus"></span><span class="muted" data-i18n="autoNote">每 5 分钟自动更新</span></div>
+<div class="grid2" id="predCards"></div>
+<div class="card" style="margin-top:12px;"><h2 data-i18n="predHistory">预测历史（用于准确率评估）</h2>
+<table><thead><tr><th data-i18n="time">时间</th><th data-i18n="symbol">标的</th><th>Price</th><th data-i18n="direction">方向</th><th data-i18n="score">分数</th></tr></thead><tbody id="predHistory"></tbody></table></div></div>
+
+<!-- 3. 模拟交易中心 -->
+<div class="card"><h2 data-i18n="simCenter">自主模拟交易中心</h2>
+<div class="grid2" id="simCards"></div></div>
+
+<!-- 4. 新闻资讯中心 -->
+<div class="card"><h2 data-i18n="newsCenter">新闻资讯中心</h2>
+<div class="row" style="margin-bottom:10px;"><select id="newsFilter" onchange="renderNews()">
+<option value="ALL" data-i18n="allNews">全部资讯</option><option value="BTC">BTC</option>
+<option value="ETH">ETH</option><option value="NVDA">NVDA</option><option value="AAPL">AAPL</option></select></div>
+<div id="newsList"></div></div>
+
+<!-- 5. AI 聊天 -->
+<div class="card"><h2 data-i18n="aiChat">AI 研究讨论</h2>
+<div class="chat" id="chatBox"></div>
+<form id="chatForm" onsubmit="sendChat(event)"><input id="chatInput" placeholder="聊聊今天的盘面、近期交易、策略假设…" style="flex:1;min-width:0" autocomplete="off">
+<button class="primary" data-i18n="send">发送</button></form>
+<p class="note" data-i18n="chatNote">AI 讨论基于真实行情数据，不编造价格或新闻。API Key 仅从服务端环境变量读取。</p></div>
+
+</div></div>
+<script>
+const $=id=>document.getElementById(id);
+let lang=localStorage.getItem('tb_lang')||'zh';
+let latestPrices={},latestMarket=null;
+
+const I18N={zh:{livePrice:'实时行情与 K 线',predCenter:'量化预测中心',simCenter:'自主模拟交易中心',newsCenter:'新闻资讯中心',aiChat:'AI 研究讨论',allNews:'全部资讯',send:'发送',refreshBtn:'立即刷新预测',predHistory:'预测历史（用于准确率评估）',time:'时间',symbol:'标的',direction:'方向',score:'分数',autoNote:'每 5 分钟自动更新',chatNote:'AI 讨论基于真实行情数据，不编造价格或新闻。API Key 仅从服务端环境变量读取。'},en:{livePrice:'Live Price & K-lines',predCenter:'Quant Prediction Center',simCenter:'Autonomous Trading Center',newsCenter:'News Center',aiChat:'AI Research Discussion',allNews:'All News',send:'Send',refreshBtn:'Refresh Now',predHistory:'Prediction History (accuracy tracking)',time:'Time',symbol:'Symbol',direction:'Direction',score:'Score',autoNote:'Auto-updates every 5 min',chatNote:'AI discussion uses real market data. API Key read from server env only.'}};
+
+function applyLang(){const d=I18N[lang];document.querySelectorAll('[data-i18n]').forEach(el=>{const k=el.getAttribute('data-i18n');if(d[k])el.textContent=d[k]});document.getElementById('langZh').classList.toggle('active',lang==='zh');document.getElementById('langEn').classList.toggle('active',lang==='en')}
+function setLang(l){lang=l;localStorage.setItem('tb_lang',l);applyLang()}
+
+function fmt(n,d=2){return Number(n).toLocaleString(undefined,{maximumFractionDigits:d,minimumFractionDigits:d})}
+
+// 实时价格（SSE + 轮询 fallback）
+function updatePrices(data){
+  for(const sym of ['BTCUSDT','ETHUSDT']){
+    const p=data[sym];if(!p)continue;
+    const pxEl=$('px'+sym.slice(0,3));
+    if(pxEl){pxEl.textContent='$'+fmt(p.price);pxEl.style.color=p.change_pct>=0?'var(--green)':'var(--red)'}
+    const chEl=$('chg'+sym.slice(0,3));
+    if(chEl){chEl.textContent=(p.change_pct>=0?'+':'')+fmt(p.change_pct)+'% 24h';chEl.className='muted '+(p.change_pct>=0?'pos':'neg')}
+  }
+  latestPrices=data;
+}
+
+let es=null;
+function startSSE(){
+  if(es)es.close();
+  es=new EventSource('/api/prices/stream');
+  es.onmessage=e=>{try{updatePrices(JSON.parse(e.data))}catch(e){}};
+  es.onerror=()=>{es.close();setTimeout(startSSE,5000)};
+}
+startSSE();
+
+// K 线
+async function loadKlines(){
+  const sym=$('symbol').value,tf=$('interval').value;
+  const cacheKey=`tb_kl_${sym}_${tf}`;
+  try{const c=JSON.parse(localStorage.getItem(cacheKey));if(c&&c.length)drawKlines(c)}catch(e){}
+  try{
+    const r=await fetch(`/api/klines?symbol=${sym}&interval=${tf}`);
+    const d=await r.json();
+    if(d.klines&&d.klines.length){localStorage.setItem(cacheKey,JSON.stringify(d.klines));drawKlines(d.klines)}
+  }catch(e){}
+}
+function drawKlines(bars){
+  const c=$('klineChart'),ctx=c.getContext('2d'),w=c.width,h=c.height;ctx.clearRect(0,0,w,h);
+  if(!bars.length)return;
+  const closes=bars.map(b=>b.close),min=Math.min(...closes),max=Math.max(...closes),pad=(max-min)*.12||1,lo=min-pad,hi=max+pad;
+  const x=i=>30+i/(bars.length-1)*(w-50),y=v=>10+(hi-v)/(hi-lo)*(h-30);
+  ctx.font='11px sans-serif';ctx.strokeStyle='#edf0f3';
+  for(let i=0;i<=4;i++){const yy=10+i*(h-30)/4;ctx.beginPath();ctx.moveTo(30,yy);ctx.lineTo(w-10,yy);ctx.stroke();ctx.fillStyle='#7b8490';ctx.fillText(fmt(hi-i*(hi-lo)/4,1),w-58,yy-3)}
+  ctx.beginPath();bars.forEach((b,i)=>i?ctx.lineTo(x(i),y(b.close)):ctx.moveTo(x(i),y(b.close)));ctx.strokeStyle='#079981';ctx.lineWidth=1.8;ctx.stroke();
+  ctx.fillStyle='#079981';ctx.beginPath();ctx.arc(x(bars.length-1),y(bars.at(-1).close),3,0,Math.PI*2);ctx.fill();
+}
+
+// 预测中心
+async function loadPredictions(){
+  $('predStatus').textContent=lang==='en'?'Updating…':'更新中…';
+  try{
+    const r=await fetch('/api/market');
+    const d=await r.json();
+    latestMarket=d;
+    renderPredictions(d);
+  }catch(e){$('predStatus').textContent=lang==='en'?'Update failed':'更新失败'}
+}
+function renderPredictions(d){
+  let html='';
+  for(const sym of ['BTCUSDT','ETHUSDT']){
+    const a=d[sym];if(!a)continue;
+    html+=`<div class="card"><h3>${sym} — ${a.direction}</h3>`;
+    for(const f of a.forecasts||[]){
+      html+=`<div class="pred-card"><div class="big" style="color:${f.signal==='做多'?'var(--green)':f.signal==='做空'?'var(--red)':'var(--muted)'}">${f.signal}</div>
+      <div class="metrics"><div class="metric"><span data-i18n="targetPrice">目标价</span><b>$${fmt(f.target_price)}</b></div>
+      <div class="metric"><span data-i18n="expReturn">预期收益</span><b>${f.expected_return_pct>0?'+':''}${f.expected_return_pct}%</b></div>
+      <div class="metric"><span data-i18n="range">区间</span><b>${f.range_low_pct}% ~ ${f.range_high_pct}%</b></div>
+      <div class="metric"><span data-i18n="drawdown">预期回撤</span><b>${f.expected_drawdown_pct}%</b></div>
+      <div class="metric"><span data-i18n="riskLevel">风险等级</span><b>${f.risk_level}</b></div>
+      <div class="metric"><span data-i18n="confidence">信号强度</span><b>${f.confidence_proxy}%</b></div></div></div>`;
+    }
+    html+='</div>';
+  }
+  $('predCards').innerHTML=html;
+  $('predHistory').innerHTML=(d.history||[]).slice(0,12).map(x=>`<tr><td>${x.time}</td><td>${x.symbol||'BTC'}</td><td>${x.BTC_price||'—'}</td><td>${x.BTC_direction||x.direction||'—'}</td><td>${x.BTC_score||'—'}</td></tr>`).join('');
+  $('predStatus').textContent='';
+}
+
+// 模拟交易
+async function loadSim(){
+  try{
+    const r=await fetch('/api/sim');
+    const d=await r.json();
+    let html='';
+    for(const[k,v]of Object.entries(d)){
+      const posList=v.open_positions||[];
+      const pnl=v.unrealized_pnl||0;
+      html+=`<div class="sim-card"><div class="row"><b>${v.symbol} ${v.horizon==='short_term'?'短线':'长线'}</b>
+      <span style="color:${pnl>=0?'var(--green)':'var(--red)'}">${pnl>=0?'+':''}${fmt(pnl)} USDT</span></div>
+      <div style="font-size:12px;color:var(--muted);">本金 ${fmt(v.capital)} · 已实现 ${fmt(v.realized_pnl)} · 未实现 ${fmt(pnl)}</div>
+      ${posList.map(p=>`<div style="font-size:11px;margin-top:4px;color:var(--muted);">${p.side||'long'} @ ${fmt(p.entry_price)} · SL ${fmt(p.stop_loss)} · TP ${fmt(p.exit_target)}</div>`).join('')}`;
+      const exp=v.experience||{};
+      if(exp.sample_count>0)html+=`<div style="font-size:11px;color:var(--muted);margin-top:4px;">经验 v${exp.version} · ${exp.sample_count} 笔 · 胜率 ${(exp.win_rate*100).toFixed(1)}%</div>`;
+      html+='</div>';
+    }
+    $('simCards').innerHTML=html;
+  }catch(e){}
+}
+
+// 新闻
+async function loadNews(){
+  try{
+    const r=await fetch(`/api/news?lang=${lang}`);
+    const d=await r.json();
+    const items=d.news||[];
+    const filter=$('newsFilter').value;
+    const filtered=filter==='ALL'?items:items.filter(n=>(n.topics||[]).includes(filter)||(n.symbol||'')===filter);
+    const box=$('newsList');
+    if(!filtered.length){box.innerHTML=`<div class="muted">${lang==='en'?'No news available in this filter.':'当前筛选范围内暂无金融资讯。'}</div>`;return}
+    box.innerHTML=filtered.map(n=>{
+      const sevCls=n.impact_score>=0.65?'high':n.impact_score>=0.4?'mid':'low';
+      return `<div class="news-block"><div class="row" style="justify-content:space-between;">
+      <strong>${n.title}</strong><span class="tag ${sevCls}">${n.severity_level||'常规'}</span></div>
+      <div style="font-size:12px;color:var(--muted);margin-top:4px;">来源: ${n.source} · 冲击分 ${n.impact_score} · ${n.available_at}
+      ${n.link?` · <a href="${n.link}" target="_blank" rel="noopener">原文</a>`:''}</div></div>`;
+    }).join('');
+  }catch(e){$('newsList').innerHTML='<div class="muted">新闻加载失败</div>'}
+}
+
+// AI 聊天
+async function sendChat(e){
+  if(e)e.preventDefault();
+  const msg=$('chatInput').value.trim();if(!msg)return;
+  $('chatInput').value='';
+  addMsg('user',msg);addMsg('assistant','…');
+  try{
+    const r=await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:msg})});
+    const d=await r.json();
+    document.querySelector('#chatBox .msg:last-child').textContent=d.reply||d.error||'No response';
+  }catch(err){document.querySelector('#chatBox .msg:last-child').textContent='Chat failed: '+err.message}
+}
+function addMsg(role,text){const d=document.createElement('div');d.className='msg '+role;d.textContent=text;$('chatBox').appendChild(d);$('chatBox').scrollTop=$('chatBox').scrollHeight}
+
+// 初始化
+applyLang();
+loadKlines();
+loadPredictions();
+loadSim();
+loadNews();
+setInterval(loadPredictions,300000);   // 5 分钟自动预测
+setInterval(loadSim,60000);            // 模拟交易每分钟刷新
+setInterval(loadNews,120000);          // 新闻每 2 分钟刷新
+</script></body></html>
