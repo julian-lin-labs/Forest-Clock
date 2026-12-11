@@ -12,7 +12,7 @@ from ui.dashboard_server import DB, SCHEMA_VERSION
 
 
 def test_schema_version_upgrades_0_to_1(tmp_path):
-    """旧库（user_version=0）被新版 DB 打开后自动升级到 SCHEMA_VERSION，表已建。"""
+    """旧库（user_version=0）被新版 DB 打开后自动升级到 SCHEMA_VERSION（v2），表已建。"""
     p = tmp_path / "history.db"
     # 先造一个 user_version=0 的旧库（无 SCHEMA 表）
     con = sqlite3.connect(str(p))
@@ -21,11 +21,11 @@ def test_schema_version_upgrades_0_to_1(tmp_path):
     con.close()
 
     db = DB(p)
-    assert db.schema_version == SCHEMA_VERSION == 1
+    assert db.schema_version == SCHEMA_VERSION == 2
     # 表已创建
     rows = db.all("SELECT name FROM sqlite_master WHERE type='table'")
     names = {r["name"] for r in rows}
-    assert "predictions" in names and "trades" in names
+    assert "predictions" in names and "trades" in names and "alert_events" in names
     db.c.close()
 
 

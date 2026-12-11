@@ -39,12 +39,26 @@ PYTHONPATH=src .venv/bin/python -m run_ingest \
 
 ### 2. 数据库结构版本（dashboard_server SQLite）
 
-- `dashboard_server.py` 定义 `SCHEMA_VERSION = 1`（结构变更时 +1）。
+- `dashboard_server.py` 定义 `SCHEMA_VERSION = 2`（结构变更时 +1；v2 = 阶段 4 子项 1 新增 `alert_events` 事件表）。
 - `DB.__init__` 打开库时校验 `PRAGMA user_version`：
   - 版本 > 当前代码（来自未来版本）→ 报错拒绝启动；
   - 版本 < 当前代码（旧库）→ 写入当前 `SCHEMA_VERSION`（本阶段无破坏性迁移，仅记录版本）。
 - 读取方式：`db.schema_version` 属性。
 - 备份恢复时若恢复到更高版本的备份而代码是旧版本，会在启动时被该检查拦下，避免用旧代码跑新结构。
+
+### 2.1 告警事件历史（alert_events，阶段 4 子项 1）
+
+- 每次告警触发（急涨急跌含关注股票、回撤、整数关口、新闻、巨鲸、链上）落一行
+  `alert_events`：`ts`（触发时刻 ms）、`type`、`key`、`direction`（1/-1/0/未知为 NULL）、
+  `symbol`、`price`（触发价，无价格的事件为 NULL）、`summary`（文案首行摘要，截断 200 字）、
+  `channels`（通道入队/尝试结果，如 `telegram:queued,email:suppressed_dnd`；异步发送的
+  最终送达仍以 Notifier 的 last_ok/last_err 为准）。
+- 旧 `alerts` 表保留原用途（新闻去重账本：key→最后登记时间），不迁移、不删除；
+  整点摘要（digest）是例行推送、不记事件表。
+- 保留期与清理：默认保留 **90 天**（`TB_ALERT_EVENT_RETENTION_DAYS` 可调）；服务启动时
+  强制清理一次，运行中在下一条告警落盘时至多每 24 小时再清理一次
+  （`DB.prune_alert_events`）。本子项上线前的历史事件无法回溯（旧表没有事件级数据）。
+- 查询示例：`SELECT type, COUNT(*), MIN(ts), MAX(ts) FROM alert_events GROUP BY type;`
 
 ### 3. 备份与恢复说明
 

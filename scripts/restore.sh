@@ -13,7 +13,7 @@ ARCHIVE="$1"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DATA_ROOT="${2:-${REPO_ROOT}/data}"
 TS="$(date +%Y%m%d-%H%M%S)"
-EXPECTED_VERSION="${TB_SCHEMA_VERSION:-1}"
+EXPECTED_VERSION="${TB_SCHEMA_VERSION:-2}"
 
 if [ ! -f "${ARCHIVE}" ]; then
   echo "[restore] 找不到备份文件：${ARCHIVE}" >&2

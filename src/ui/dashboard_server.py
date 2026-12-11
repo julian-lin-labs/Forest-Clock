@@ -133,6 +133,7 @@ DIP_COOLDOWN = 3600                                                   # 回撤�
 # 整关口穿越告警：BTC 每 1000、ETH 每 100 美元一档；跨界即推，同档冷却 1 小时
 ROUND_STEP = {"BTCUSDT": 1000.0, "ETHUSDT": 100.0}
 ROUND_COOLDOWN = 3600                                                 # 同档 1 小时内不重复
+ALERT_EVENT_RETENTION_DAYS = int(os.environ.get("TB_ALERT_EVENT_RETENTION_DAYS", "90"))  # 告警事件历史保留天数（阶段 4 子项 1）
 FEEDS = {
     "CoinDesk": "https://www.coindesk.com/arc/outboundfeeds/rss/",
     "Cointelegraph": "https://cointelegraph.com/rss",
@@ -544,7 +545,7 @@ class News:
         return sorted(self.items, key=lambda z: -abs(z["impact"]) * (1 + z["n"] * 0.1))[:3]
 
 
-SCHEMA_VERSION = 1  # 数据库结构版本（子项 4：结构变更时 +1，DB.__init__ 校验并写入 PRAGMA user_version）
+SCHEMA_VERSION = 2  # 数据库结构版本（阶段 4 子项 1：新增 alert_events 事件表，结构变更时 +1，DB.__init__ 校验并写入 PRAGMA user_version）
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS predictions(
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, k TEXT, hz TEXT, horizon_ms INTEGER, t_pred INTEGER, matures INTEGER,
@@ -557,6 +558,10 @@ CREATE TABLE IF NOT EXISTS trades(
   pnl REAL, pnl_pct REAL, reason TEXT, held_h REAL, p REAL, mu REAL, sig REAL, entry_ts INTEGER);
 CREATE TABLE IF NOT EXISTS equity(ts INTEGER, k TEXT, equity REAL, price REAL, PRIMARY KEY(ts, k));
 CREATE TABLE IF NOT EXISTS alerts(key TEXT PRIMARY KEY, ts INTEGER);
+CREATE TABLE IF NOT EXISTS alert_events(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, type TEXT, key TEXT, direction INTEGER,
+  symbol TEXT, price REAL, summary TEXT, channels TEXT);
+CREATE INDEX IF NOT EXISTS ix_alert_events_ts ON alert_events(ts);
 """
 EXPORT_TABLES = {"predictions", "trades", "equity"}
 
@@ -583,6 +588,11 @@ class DB:
     @property
     def schema_version(self) -> int:
         return int(self.c.execute("PRAGMA user_version").fetchone()[0])
+
+    def prune_alert_events(self, before_ms: int) -> int:
+        """删除 ts < before_ms 的告警事件，返回删除行数（保留期清理，子项 1）。"""
+        with self.lock:
+            return self.c.execute("DELETE FROM alert_events WHERE ts < ?", (int(before_ms),)).rowcount
 
     def run(self, sql: str, args: tuple = ()) -> int:
         with self.lock:
@@ -621,6 +631,18 @@ def dir_label(d: int) -> str:
     return "看多 ▲" if d > 0 else "看空 ▼" if d < 0 else "观望"
 
 
+def _event_direction(v) -> int | None:
+    """外部事件的方向归一：多/long/买 → 1，空/short/卖 → -1，其余（未知/平仓/转账）→ None。"""
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return 1 if v > 0 else -1 if v < 0 else None
+    s = str(v or "").strip().lower()
+    if s in ("多", "做多", "long", "buy", "bid", "open_long"):
+        return 1
+    if s in ("空", "做空", "short", "sell", "ask", "open_short"):
+        return -1
+    return None
+
+
 
 
 
@@ -646,6 +668,7 @@ class Engine:
             health_cb=lambda k, ok, err=None: self.sethealth(k, ok, err),
         )
         self.db = DB(dirp / "history.db")
+        self._prune_alert_events_once(force=True)  # 子项 1：启动时按保留期清理告警事件历史
         # 用户自定义：我的模拟持仓（手动登记）+ 关注的股票列表（可增删）
         self.mypos = JsonStore(dirp / "my_positions.json", {"rows": []})
         self.watch = JsonStore(dirp / "watch_stocks.json", {"list": STOCKS_SEED})
@@ -898,6 +921,68 @@ class Engine:
         if changed:
             self.save()
 
+    # ---------- 告警事件历史（阶段 4 子项 1） ----------
+    def _prune_alert_events_once(self, force: bool = False) -> None:
+        """按保留期清理 alert_events：启动时强制一次，运行中至多每 24h 一次；失败静默（绝不阻断告警路径）。"""
+        now = time.time()
+        if not force and now - getattr(self, "_last_alert_prune_t", 0) < 86400:
+            return
+        self._last_alert_prune_t = now
+        db = getattr(self, "db", None)
+        if db is None:
+            return
+        try:
+            db.prune_alert_events(int((now - ALERT_EVENT_RETENTION_DAYS * 86400) * 1000))
+        except Exception:
+            pass
+
+    def _alert_channels(self, email: bool = True) -> str:
+        """按当前通道配置标注本次推送的通道与入队结果（异步发送的最终送达仍以 Notifier last_ok/last_err 为准）。"""
+        notify = getattr(self, "notify", None)
+        parts = []
+        tg = getattr(notify, "enabled", None)
+        parts.append("telegram:disabled" if tg is False else "telegram:queued")
+        if getattr(notify, "weixin_target", ""):
+            parts.append("weixin:queued")
+        if not email:
+            parts.append("email:disabled_by_rule")
+        elif getattr(notify, "email_ok", None) is False:
+            parts.append("email:not_configured")
+        else:
+            allowed_fn = getattr(notify, "_email_allowed_now", None)
+            try:
+                allowed = True if not callable(allowed_fn) else bool(allowed_fn())
+            except Exception:
+                allowed = True
+            parts.append("email:queued" if allowed else "email:suppressed_dnd")
+        return ",".join(parts)
+
+    def _record_alert_event(self, atype: str, key: str, direction, text: str,
+                            symbol=None, price=None, channels: str | None = None) -> None:
+        """告警触发落盘到 alert_events（时间/类型/key/方向/品种/触发价/文案摘要/通道结果）；失败静默不阻断推送。"""
+        db = getattr(self, "db", None)
+        if db is None:
+            return
+        summary = next((ln.strip() for ln in str(text).splitlines() if ln.strip()), "")[:200]
+        try:
+            self._prune_alert_events_once()
+            db.run("INSERT INTO alert_events(ts,type,key,direction,symbol,price,summary,channels) "
+                   "VALUES(?,?,?,?,?,?,?,?)",
+                   (now_ms(), atype, str(key), direction, symbol, price, summary,
+                    channels if channels is not None else self._alert_channels()))
+        except Exception:
+            pass
+
+    def _alert_push(self, atype: str, key: str, direction, text: str,
+                    symbol=None, price=None, email: bool = True) -> None:
+        """统一告警推送入口：先走原有 notify.send（保持各调用点签名兼容），入队后落事件历史。"""
+        channels = self._alert_channels(email=email)
+        if email:
+            self.notify.send(text)
+        else:
+            self.notify.send(text, email=False)
+        self._record_alert_event(atype, key, direction, text, symbol=symbol, price=price, channels=channels)
+
     def _fast_alert(self, sym: str, price: float, display: str | None = None,
                     threshold: float | None = None, unit: str = "USDT") -> None:
         """10 分钟窗口急涨急跌检测（BTC/ETH 与股票共用同一窗口/冷却/通知机制）。
@@ -919,8 +1004,10 @@ class Engine:
             d = 1 if ret > 0 else -1
             if t - self.last_alert.get((sym, d), 0) > ALERT_COOLDOWN:
                 self.last_alert[(sym, d)] = t
-                self.notify.send(f"⚠️ {name} 10 分钟内{'上涨' if d > 0 else '下跌'} {abs(ret):.2f}%\n"
-                                 f"{buf[0][1]:,.2f} → {price:,.2f} {unit}")
+                self._alert_push("fast_move", f"{sym}:{d:+d}", d,
+                                 f"⚠️ {name} 10 分钟内{'上涨' if d > 0 else '下跌'} {abs(ret):.2f}%\n"
+                                 f"{buf[0][1]:,.2f} → {price:,.2f} {unit}",
+                                 symbol=sym, price=price)
 
     def _stock_fast_alert(self, code: str, price: float) -> None:
         """关注股票急涨急跌：复用 _fast_alert 的窗口/冷却/通知机制（阈值 STOCK_ALERT_PCT）。"""
@@ -944,8 +1031,10 @@ class Engine:
             t = time.time()
             if t - self.last_dip.get(sym, 0) > DIP_COOLDOWN:
                 self.last_dip[sym] = t
-                self.notify.send(f"🔻 {NAMES[sym]} 从近 {hours} 小时高点回撤 {drawdown:.1f}%\n"
-                                 f"高点 {hi:,.2f} → 现价 {price:,.2f} USDT")
+                self._alert_push("dip", sym, -1,
+                                 f"🔻 {NAMES[sym]} 从近 {hours} 小时高点回撤 {drawdown:.1f}%\n"
+                                 f"高点 {hi:,.2f} → 现价 {price:,.2f} USDT",
+                                 symbol=sym, price=price)
 
     def _round_alert(self, sym: str, price: float) -> None:
         """整数关口穿越告警：BTC 每 1000、ETH 每 100 美元一档。跨界那刻推一次，同档冷却。"""
@@ -973,8 +1062,10 @@ class Engine:
             if t - self.last_round.get((sym, lv), 0) > ROUND_COOLDOWN:
                 self.last_round[(sym, lv)] = t
                 arrow = "⬆️ 涨破" if up else "⬇️ 跌破"
-                self.notify.send(f"{arrow} {NAMES[sym]} {'上方' if up else '下方'}整数关口 {lv:,.0f}\n"
-                                 f"现价 {price:,.2f} USDT（{prev:,.2f} → {price:,.2f}）", email=False)   # 关口只发电报
+                self._alert_push("round_level", f"{sym}:{lv:.0f}", 1 if up else -1,
+                                 f"{arrow} {NAMES[sym]} {'上方' if up else '下方'}整数关口 {lv:,.0f}\n"
+                                 f"现价 {price:,.2f} USDT（{prev:,.2f} → {price:,.2f}）",
+                                 symbol=sym, price=price, email=False)   # 关口只发电报
 
     # ---------- 仓位 ----------
     @staticmethod
@@ -1351,8 +1442,17 @@ class Engine:
         except Exception:
             pass
         # _send_email 是直发 Resend（不走 notify 队列），需单独做静默判断
+        email_attempted = False
         if send_email and self.notify._email_allowed_now():
+            email_attempted = True
             self._send_email(text, subject=f"🐋 {event.get('label','巨鲸')}异动 · {event.get('kind','')}")
+        channels = ",".join([
+            "telegram:queued" if send_tg else "telegram:disabled_by_config",
+            "email:attempted_resend_direct" if email_attempted
+            else "email:suppressed_dnd" if send_email else "email:disabled_by_config"])
+        self._record_alert_event("whale", f"{addr}:{event.get('kind','')}",
+                                 _event_direction(event.get("side")), text,
+                                 symbol=event.get("coin"), price=None, channels=channels)
 
     def _on_chain_event(self, event: dict) -> None:
         """链上变动（噪音1）：营业时段发邮件 + 电报；夜间邮件静默。"""
@@ -1361,8 +1461,14 @@ class Engine:
             self.notify.send(text)   # 电报全天；邮件由 send 内部按静默规则拦截
         except Exception:
             pass
+        email_attempted = False
         if self.notify._email_allowed_now(False):
+            email_attempted = True
             self._send_email(text, subject=f"🔗 链上变动 · {event.get('label','')}")
+        channels = ("telegram:queued,email:attempted_resend_direct" if email_attempted
+                    else "telegram:queued,email:suppressed_dnd")
+        self._record_alert_event("chain", f"chain:{event.get('label','')}:{event.get('addr','')}",
+                                 None, text, symbol=event.get("asset"), price=None, channels=channels)
 
     def _send_email(self, text: str, subject: str = "Forest Clock 通知") -> None:
         """经 Resend HTTPS API 发邮件（配置在 ~/.forest-clock/resend.env，不进仓库）。"""
@@ -1428,8 +1534,11 @@ class Engine:
             if n["sev"] == "高" and abs(n["impact"]) >= 30 or abs(n["impact"]) >= 50:
                 if sent < 5:
                     sent += 1
-                    self.notify.send(f"📰 [{'/'.join(n['tags'])}] 严重度{n['sev']} 影响分{n['impact']:+d}\n{n['title']}\n"
-                                     f"来源：{'、'.join(n['src'])}\n{n['link']}")
+                    self._alert_push("news", key,
+                                     1 if n["impact"] > 0 else -1 if n["impact"] < 0 else 0,
+                                     f"📰 [{'/'.join(n['tags'])}] 严重度{n['sev']} 影响分{n['impact']:+d}\n{n['title']}\n"
+                                     f"来源：{'、'.join(n['src'])}\n{n['link']}",
+                                     symbol="/".join(n["tags"]) or None, price=None)
 
     # ---------- 后台线程 ----------
     def _news_loop(self, ev: threading.Event | None = None) -> None:
