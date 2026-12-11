@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 import urllib.error
 import urllib.parse
@@ -10,7 +11,16 @@ from datetime import datetime, timezone
 from typing import Any
 
 
-BINANCE_REST_BASE = "https://api.binance.com"
+# 统一域名与回退口径（与 src/ui/market_client.py、src/ingest/binance_client.py 对齐）：
+# data-api.binance.vision 为公开行情专用主站，api.binance.com 作为回退。
+# 环境变量 TRADINGBOX_DISABLE_BINANCE_FALLBACK 为任意非空值时，只使用主站，不回退到 api.binance.com。
+BINANCE_PRIMARY = "https://data-api.binance.vision"
+BINANCE_FALLBACK = "https://api.binance.com"
+BINANCE_REST_BASE = BINANCE_PRIMARY  # 兼容旧引用
+
+
+def _binance_disable_fallback() -> bool:
+    return bool(os.environ.get("TRADINGBOX_DISABLE_BINANCE_FALLBACK", "").strip())
 
 INTERVAL_ALIASES: dict[str, str] = {
     "s": "1s",
@@ -98,17 +108,24 @@ class BinanceMarketClient:
 
     def _get_json(self, path: str, params: dict[str, Any] | None = None) -> Any:
         query = f"?{urllib.parse.urlencode(params)}" if params else ""
-        url = f"{BINANCE_REST_BASE}{path}{query}"
-        req = urllib.request.Request(
-            url,
-            headers={
-                "User-Agent": "ForestClock-V1.1/1.0",
-                "Accept": "application/json",
-            },
-        )
-        with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-            raw = resp.read().decode("utf-8")
-            return json.loads(raw)
+        bases = (BINANCE_PRIMARY,) if _binance_disable_fallback() else (BINANCE_PRIMARY, BINANCE_FALLBACK)
+        last_exc: Exception | None = None
+        for base in bases:
+            url = f"{base}{path}{query}"
+            req = urllib.request.Request(
+                url,
+                headers={
+                    "User-Agent": "ForestClock-V1.1/1.0",
+                    "Accept": "application/json",
+                },
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                    return json.loads(resp.read().decode("utf-8"))
+            except (urllib.error.URLError, TimeoutError, ValueError, json.JSONDecodeError) as exc:
+                last_exc = exc
+        assert last_exc is not None
+        raise last_exc
 
     def get_ticker(self, symbol: str) -> TickerSnapshot:
         sym = symbol.strip().upper()
