@@ -1541,6 +1541,71 @@ class Engine:
         return {"keys": out, "calibration": cal,
                 "wf": {k: {"stats": self.models[k].st_wf()} for k in KEYS}}
 
+    def data_quality(self) -> dict:
+        """只读：市场数据质量报告（新鲜度、缺口、重复、质量标记），不改动任何业务数据。"""
+        now = time.time()
+        now_ms_v = now_ms()
+        syms = {}
+        with self.lock:
+            prices = dict(self.prices)
+            hist5 = {k: list(v) for k, v in self.hist5.items()}
+        for sym in SYMBOLS:
+            p = prices.get(sym, {})
+            bars = p.get("bars") or []
+            gap = 0
+            dup = 0
+            prev_close = None
+            last_bar_ts = 0
+            quality_flags = []
+            price = p.get("price")
+            if price in (None, 0):
+                quality_flags.append("price_zero_or_none")
+            for b in bars:
+                if len(b) >= 3 and b[1] < b[2]:
+                    quality_flags.append("high_lt_low")
+                    break
+            h5 = hist5.get(sym, [])
+            for b in h5:
+                ct = b[6] if len(b) > 6 else 0
+                if ct:
+                    if last_bar_ts and ct == last_bar_ts:
+                        dup += 1
+                    if prev_close is not None and ct - prev_close > 450000:
+                        gap += 1
+                    prev_close = ct
+                    last_bar_ts = ct
+            syms[sym] = {
+                "price": price,
+                "price_ts": p.get("ts"),
+                "freshness_sec": (now_ms_v - p.get("ts")) / 1000.0 if p.get("ts") else None,
+                "last_bar_ts": last_bar_ts or None,
+                "last_bar_age_sec": (now_ms_v - last_bar_ts) / 1000.0 if last_bar_ts else None,
+                "gap_count_5m": gap,
+                "dup_count_5m": dup,
+                "bars": len(bars),
+                "quality_flags": quality_flags,
+            }
+        pred_rows = self.db.all("SELECT COUNT(*) c, SUM(resolved) r, MAX(t_pred) last_t FROM predictions")
+        trade_rows = self.db.all("SELECT COUNT(*) c FROM trades")
+        eq_rows = self.db.all("SELECT MAX(ts) last_ts, COUNT(*) c FROM equity")
+        pr = pred_rows[0] if pred_rows else {}
+        tr = trade_rows[0] if trade_rows else {}
+        eq = eq_rows[0] if eq_rows else {}
+        dbq = {
+            "predictions": {
+                "total": pr.get("c", 0) or 0,
+                "resolved": pr.get("r", 0) or 0,
+                "unresolved": (pr.get("c", 0) or 0) - (pr.get("r", 0) or 0),
+                "last_pred_age_sec": (now_ms_v - (pr.get("last_t") or 0)) / 1000.0 if pr.get("last_t") else None,
+            },
+            "trades": {"total": tr.get("c", 0) or 0},
+            "equity": {
+                "total": eq.get("c", 0) or 0,
+                "last_equity_age_sec": (now_ms_v - (eq.get("last_ts") or 0)) / 1000.0 if eq.get("last_ts") else None,
+            },
+        }
+        return {"ts": now_ms_v, "symbols": syms, "db": dbq}
+
     def hist_preds(self, k: str | None, status: str, hit: str, limit: int, offset: int) -> list[dict]:
         w, a = [], []
         if k in KEYS:
@@ -1862,6 +1927,8 @@ class Handler(BaseHTTPRequestHandler):
                                         "server_ts": time.time()})
             if u.path == "/api/health":
                 return self._json(200, eng.status)
+            if u.path == "/api/data_quality":
+                return self._json(200, eng.data_quality())
             if u.path == "/api/state":
                 return self._json(200, eng.snapshot())
             if u.path == "/api/whale":
