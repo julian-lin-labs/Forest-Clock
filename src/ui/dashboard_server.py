@@ -38,6 +38,8 @@ import threading
 import smtplib
 import ssl
 import time
+import logging
+from logging.handlers import RotatingFileHandler
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -52,7 +54,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from whale import HyperliquidWhale, WhaleWatchlist, MOVE_THRESHOLD_USD, format_event  # noqa: E402
 from chainwatch import ChainWatch, format_chain_event  # noqa: E402
-from market_client import HOSTS, YRANGES, Binance, Yahoo, clip, log  # noqa: E402
+from market_client import HOSTS, YRANGES, BinanceClient, Yahoo, clip, log  # noqa: E402
 from notifier import DND_START_H, DND_START_M, DND_END_H, DND_END_M, WEIXIN_TARGET, EMAIL_HOST, EMAIL_PORT, EMAIL_USER, EMAIL_PASS, EMAIL_TO, EMAIL_FROM_NAME, TG_FILE, tg_call, Notifier, setup_telegram, ENS_ETA  # noqa: E402
 from account import compute_accounts as _acct_compute_accounts, normalize_stock_list as _acct_normalize_stock_list, position_lines as _acct_position_lines  # noqa: E402
 
@@ -606,7 +608,7 @@ def dir_label(d: int) -> str:
 
 
 class Engine:
-    def __init__(self, dirp: Path, bn: Binance, yh: Yahoo, news: News, notify: Notifier) -> None:
+    def __init__(self, dirp: Path, bn: BinanceClient, yh: Yahoo, news: News, notify: Notifier) -> None:
         self.dir, self.bn, self.yh, self.news, self.notify = dirp, bn, yh, news, notify
         self.last_digest_hour = -1   # 上次推送所在小时桶（每整点推一次）
         dirp.mkdir(parents=True, exist_ok=True)
@@ -989,7 +991,7 @@ class Engine:
         t = now_ms()
         rows = self.db.all("SELECT * FROM predictions WHERE resolved=0 AND matures<=? ORDER BY matures LIMIT ?", (t - 90_000, limit))
         for r in rows:
-            if time.time() < self.bn.ban_until:
+            if self.bn.last_error:
                 break
             sym = SYM[r["k"].split("_")[0]]
             try:
@@ -2358,6 +2360,18 @@ def main() -> None:
     ap.add_argument("--selftest", action="store_true", help="离线自测（访问控制/POST/静态资源）")
     ap.add_argument("--selftest-tailscale", action="store_true", help="对真实运行的仪表盘与真实 Tailscale Serve 做验收")
     a = ap.parse_args()
+    # 日志轮转：stdout 保持兼容，并落文件 <dash_dir>/dashboard.log，单文件 5MB 保留 3 份（不引入新依赖）。
+    try:
+        Path(a.dash_dir).mkdir(parents=True, exist_ok=True)
+        _log_path = Path(a.dash_dir) / "dashboard.log"
+        _file_handler = RotatingFileHandler(_log_path, maxBytes=5 * 1024 * 1024, backupCount=3, encoding="utf-8")
+        _file_handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+        _root = logging.getLogger()
+        if not any(isinstance(h, RotatingFileHandler) for h in _root.handlers):
+            _root.addHandler(_file_handler)
+        _root.setLevel(logging.INFO)
+    except Exception:
+        pass
     if a.setup_telegram:
         raise SystemExit(setup_telegram())
     if a.install_service:
@@ -2375,11 +2389,12 @@ def main() -> None:
     hosts = detect_ts_hosts() | {h.strip().lower().rstrip(".") for h in a.allow_host if h.strip()}
     Handler.access = Access(hosts)
     notify = Notifier()
-    eng = Engine(Path(a.dash_dir), Binance(), Yahoo(), News(), notify)
+    eng = Engine(Path(a.dash_dir), BinanceClient(), Yahoo(), News(), notify)
     Handler.engine = eng
     threading.Thread(target=eng.run, daemon=True, name="engine").start()
     srv = ThreadingHTTPServer((a.host, a.port), Handler)
     log(f"Forest Clock 仪表盘 v{VERSION}：http://{a.host}:{a.port}  数据目录 {a.dash_dir}")
+    logging.info(f"Forest Clock 仪表盘启动：http://{a.host}:{a.port} 数据目录={a.dash_dir}")
     log(f"放行域名：本机 + {', '.join(sorted(hosts))}" + (f"；仅限 Tailscale 用户：{', '.join(sorted(Handler.access.users))}" if Handler.access.users else ""))
     rc, out, _ = ts_cli("serve", "status", "--json", timeout=3)
     if rc == 0 and out.strip():

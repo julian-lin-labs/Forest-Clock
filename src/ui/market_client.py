@@ -1,26 +1,39 @@
-"""行情客户端（阶段 1 拆分 1.1：从 dashboard_server.py 原样抽取，行为不变）。
+"""行情客户端（阶段 2 子项 3：共享行情客户端）。
 
-Binance: 币安公开行情（缓存、429/418 冷却）；Yahoo: 雅虎股票 K 线（缓存、冷却）。
-仅依赖标准库；HOSTS/YRANGES/clip/log 随类一并迁入，dashboard_server 改为导入。
+所有币安公开行情的 HTTP/回退/限频逻辑统一由
+`ingest.binance_client.BinancePublicClient` 负责（data-api.binance.vision 主站 +
+api.binance.com 回退，TRADINGBOX_DISABLE_BINANCE_FALLBACK 控制是否回退，
+带 429/5xx 退避重试与 418 IpBannedError）。
+
+本模块不再另起一套与 ingest/research 重复的 Binance HTTP 实现：
+- `BinanceClient`：对 ui/dashboard_server.py 暴露 klines / history / ticker
+  旧口径，内部委托 BinancePublicClient。
+- `Yahoo`：雅虎股票搜索/K 线，保留（非 Binance，不在本子项消除范围）。
+
+HOSTS/YRANGES/clip/log 保留供向后兼容引用。
 """
 from __future__ import annotations
 
 import json
 import os
 import re
-import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime
 
+from ingest.binance_client import BinancePublicClient
 
-HOSTS = ["https://data-api.binance.vision"] + (
+HOSTS = [  # 由 BinancePublicClient 统一管理，此处仅供向后兼容引用
+    "https://data-api.binance.vision"
+] + (
     [] if os.environ.get("TRADINGBOX_DISABLE_BINANCE_FALLBACK") else ["https://api.binance.com"]
 )
 YRANGES = {"1d": ("5m", "1d", 300_000), "5d": ("15m", "5d", 900_000), "1mo": ("60m", "1mo", 3_600_000),
            "3mo": ("1d", "3mo", 86_400_000), "1y": ("1d", "1y", 86_400_000), "5y": ("1wk", "5y", 604_800_000)}
+
+
 def clip(x: float, a: float, b: float) -> float:
     return max(a, min(b, x))
 
@@ -29,74 +42,32 @@ def log(msg: str) -> None:
     print(datetime.now().strftime("%H:%M:%S"), msg, flush=True)
 
 
+# ------------------------------ 币安公开行情（共享客户端薄层）------------------------------
+class BinanceClient:
+    """币安公开行情的薄层封装，所有 HTTP/回退/限频逻辑统一由
+    ingest.binance_client.BinancePublicClient 负责。
 
-# ------------------------------ 币安公开行情 ------------------------------
-class Binance:
-    """只读公开接口；带缓存、限频冷却（429/418 时停止请求，避免连累同 IP 的其他任务）。"""
+    对外保留 klines / history / ticker 三方法，供 ui/dashboard_server.py 调用；
+    不再另起一套与 ingest/research 重复的 Binance HTTP 实现。
+    """
 
     def __init__(self) -> None:
-        self.lock = threading.Lock()
+        self._client = BinancePublicClient()
         self.cache: dict[str, tuple[float, object]] = {}
-        self.ban_until = 0.0
         self.last_error = ""
-
-    def _get(self, path: str, params: dict, ttl: float):
-        key = path + "?" + urllib.parse.urlencode(sorted(params.items()))
-        now = time.time()
-        with self.lock:
-            hit = self.cache.get(key)
-        if hit and now - hit[0] < ttl:
-            return hit[1]
-        if now < self.ban_until:
-            if hit:
-                return hit[1]
-            raise RuntimeError(self.last_error or "币安接口冷却中")
-        err: Exception | None = None
-        for host in HOSTS:
-            url = host + path + "?" + urllib.parse.urlencode(params)
-            try:
-                req = urllib.request.Request(url, headers={"User-Agent": "ForestClock/2.1"})
-                with urllib.request.urlopen(req, timeout=6) as r:
-                    data = json.loads(r.read(6_000_000))
-                with self.lock:
-                    if len(self.cache) > 300:
-                        for k in sorted(self.cache, key=lambda z: self.cache[z][0])[:150]:
-                            del self.cache[k]
-                    self.cache[key] = (time.time(), data)
-                self.last_error = ""
-                return data
-            except urllib.error.HTTPError as e:
-                if e.code in (418, 429):
-                    try:
-                        wait = float(e.headers.get("Retry-After") or 0)
-                    except ValueError:
-                        wait = 0.0
-                    wait = clip(max(wait, 120.0 if e.code == 418 else 60.0), 30.0, 3600.0)
-                    self.ban_until = time.time() + wait
-                    self.last_error = f"HTTP {e.code} 限频，冷却 {int(wait)} 秒"
-                    log("币安 " + self.last_error)
-                    if hit:
-                        return hit[1]
-                    raise RuntimeError(self.last_error)
-                err = e
-            except Exception as e:  # 网络/解析错误：换下一个域名
-                err = e
-        self.last_error = f"币安请求失败：{type(err).__name__}"
-        if hit:
-            return hit[1]
-        raise RuntimeError(self.last_error)
 
     def klines(self, sym: str, interval: str, limit: int = 500, end: int | None = None,
                start: int | None = None, ttl: float = 2.0) -> list[tuple]:
+        """返回 (开盘时间, 开, 高, 低, 收, 量, 收盘时间, 主动买入金额) 元组列表（与旧 Binance.klines 口径一致）。"""
         p: dict = {"symbol": sym, "interval": interval, "limit": limit}
         if end is not None:
             p["endTime"] = end
         if start is not None:
             p["startTime"] = start
-        raw = self._get("/api/v3/klines", p, ttl)
-        # (开盘时间, 开, 高, 低, 收, 量, 收盘时间, 主动买入量)
-        return [(int(k[0]), float(k[1]), float(k[2]), float(k[3]), float(k[4]), float(k[5]), int(k[6]), float(k[9]))
-                for k in raw]
+        raw = self._client.get("/api/v3/klines", p)
+        self.last_error = ""
+        return [(int(k[0]), float(k[1]), float(k[2]), float(k[3]), float(k[4]), float(k[5]),
+                 int(k[6]), float(k[9])) for k in raw]
 
     def history(self, sym: str, interval: str, n: int, ttl: float = 30.0) -> list[tuple]:
         out: list[tuple] = []
@@ -113,7 +84,8 @@ class Binance:
         return out[-n:]
 
     def ticker(self, sym: str, ttl: float = 30.0) -> dict:
-        d = self._get("/api/v3/ticker/24hr", {"symbol": sym}, ttl)
+        d = self._client.get("/api/v3/ticker/24hr", {"symbol": sym})
+        self.last_error = ""
         return {"price": float(d["lastPrice"]), "open24": float(d["openPrice"]),
                 "chg": float(d["priceChange"]), "chg_pct": float(d["priceChangePercent"])}
 
@@ -121,7 +93,7 @@ class Binance:
 # ------------------------------ 雅虎财经（股票 K 线，非官方公开接口） ------------------------------
 class Yahoo:
     def __init__(self) -> None:
-        self.lock = threading.Lock()
+        self.lock = __import__("threading").Lock()
         self.cache: dict = {}
         self.cool_until = 0.0
         self.last_error = ""
