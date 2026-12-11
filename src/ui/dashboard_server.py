@@ -1192,12 +1192,11 @@ class Engine:
             now = time.time()
             lt = time.localtime(now)
             hour_bucket = int(now // 3600)
-            in_dnd = Notifier._in_quiet_hours(datetime.now())
-            # 整点后 5 秒起、90 秒内，且本小时尚未推送；DND 时段整体跳过
-            if (not in_dnd and lt.tm_min == 0 and 5 <= lt.tm_sec <= 90
+            # 整点后 5 秒起、90 秒内，且本小时尚未推送；电报始终发，邮件受 DND / 节流控制
+            if (lt.tm_min == 0 and 5 <= lt.tm_sec <= 90
                     and hour_bucket != self.last_digest_hour):
                 self.last_digest_hour = hour_bucket
-                # 邮件按 DIGEST_EMAIL_EVERY_H 小时节流；电报每小时
+                # 邮件按 DIGEST_EMAIL_EVERY_H 小时节流；电报每小时不间断
                 send_email = (DIGEST_EMAIL_EVERY_H <= 1
                               or lt.tm_hour % DIGEST_EMAIL_EVERY_H == 0)
                 self.notify.send(self.digest(), email=send_email)
