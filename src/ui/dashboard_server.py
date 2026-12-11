@@ -1170,7 +1170,7 @@ class Engine:
                 if not hs["ok"]:
                     last_ok = hs.get("last_ok_ts") or 0
                     ok_ago = int(time.time() - last_ok) if last_ok else -1
-                    health_lines.append(f"• {k}: {hs.get('err','')}（状态 {hs.get('status')}，上次成功 {ok_ago}s 前，累计失败 {hs.get('err_count',0)}）")
+                    health_lines.append(f"• {k}: {hs.get('err') or '超时未更新' if hs.get('status')=='STALE' else hs.get('err','')}（状态 {hs.get('status')}，上次成功 {ok_ago}s 前，累计失败 {hs.get('err_count',0)}）")
             if health_lines:
                 lines.append("")
                 lines.append("⚠️ 源健康（部分异常）" if zh else "⚠️ Source health (some degraded)")

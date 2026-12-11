@@ -194,12 +194,12 @@ class HyperliquidWhale:
 
     # ---------- 主循环 ----------
 
-    def _tick(self) -> bool:
+    def _tick(self) -> tuple[bool, str | None]:
         try:
             state = self._fetch_state()
             fills = self._fetch_fills()
-        except Exception:
-            return False
+        except Exception as e:
+            return False, f"{type(e).__name__}: {str(e)[:80]}"
         with self._lock:
             for p in state["positions"]:
                 info = self._open_time_for(fills, p["coin"], p["side"])
@@ -220,7 +220,7 @@ class HyperliquidWhale:
                 self.joined_account_value = state.get("account_value", 0)
             self._primed = True
         if first:
-            return True   # 首轮只登记，不推送（重启后不误报既有持仓为新开仓）
+            return True, None   # 首轮只登记，不推送（重启后不误报既有持仓为新开仓）
         # 只推"最近发生"的异动：成交时间超过 EVENT_MAX_AGE_SEC 的视为历史成交，丢弃（防止重启/补数据把旧成交当新异动）
         now_s = time.time()
         events = [e for e in events if now_s - e.get("ts", now_s) <= EVENT_MAX_AGE_SEC]
@@ -230,12 +230,12 @@ class HyperliquidWhale:
                     self._on_event(e)
                 except Exception:
                     pass
-        return True
+        return True, None
 
     def run(self) -> None:
         while not self._stop.is_set():
-            ok = self._tick()
-            err = None if ok else "采集失败"
+            ok, err = self._tick()
+            err = None if ok else err
             if self._health_cb:
                 try:
                     self._health_cb(f"whale:{self.address}", ok, err)
