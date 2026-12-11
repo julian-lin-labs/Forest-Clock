@@ -93,6 +93,11 @@ STRICT = os.environ.get("TB_SIM_STRICT") == "1"  # 1=预期收益不超过成本
 CYCLE_SEC = 600                                  # 预测刷新周期：10 分钟
 NEWS_SEC = 600
 DIGEST_INTERVAL_SEC = 3600                       # 电报摘要推送间隔：每小时整点一次（预测刷新仍为 CYCLE_SEC）
+DIGEST_EMAIL_EVERY_H = int(os.environ.get("TB_DIGEST_EMAIL_EVERY_H", "4"))  # 整点摘要邮件每 N 小时发一次（电报仍每小时）
+# 免打扰时段（DND）：此期间整点摘要完全停发（电报+邮件），且所有邮件全静默。
+# 窗口 = [DND_START_HH:MM, DND_END_HH:MM)，跨零点。默认 20:05 – 07:55，08:00 起恢复。
+DND_START_H, DND_START_M = 20, 5
+DND_END_H, DND_END_M = 7, 55
 ALERT_MOVE_PCT = float(os.environ.get("TB_ALERT_MOVE_PCT", "1.5"))   # 推送模板：15m 急涨急跌阈值(%)
 POS_STOP_LOSS_U = float(os.environ.get("TB_POS_STOP_LOSS_U", "-30"))   # 推送模板：单仓浮亏预警阈值(U)
 POS_TAKE_PROFIT_U = float(os.environ.get("TB_POS_TAKE_PROFIT_U", "200"))  # 推送模板：单仓浮盈止盈阈值(U)
@@ -107,13 +112,11 @@ EMAIL_USER = os.environ.get("TB_EMAIL_USER", "").strip()
 EMAIL_PASS = os.environ.get("TB_EMAIL_PASS", "").strip()
 EMAIL_TO = os.environ.get("TB_EMAIL_TO", "").strip()
 EMAIL_FROM_NAME = os.environ.get("TB_EMAIL_FROM_NAME", "Forest-Clock").strip()  # 发件人显示名
-# 夜间邮件静默时段：[22:00, 08:00)。此期间只有 email_priority（巨鲸1号仓位变动）发邮件，
-# 其他邮件一律不发；电报/微信不受影响。跨零点，用小时集合判断。
-EMAIL_QUIET_START_HOUR = int(os.environ.get("TB_EMAIL_QUIET_START", "22"))
-EMAIL_QUIET_END_HOUR = int(os.environ.get("TB_EMAIL_QUIET_END", "8"))
 ENS_ETA = 40.0                                   # 集成权重：exp(-ETA × 近期 Brier)
 ALERT_PCT = {"BTCUSDT": float(os.environ.get("TB_ALERT_BTC", "1.0")), "ETHUSDT": float(os.environ.get("TB_ALERT_ETH", "1.5"))}
 ALERT_WINDOW, ALERT_COOLDOWN = 600, 3600         # 急涨急跌：10 分钟窗口；同方向 1 小时内不重复
+STOCK_ALERT_PCT = float(os.environ.get("TB_ALERT_STOCK", "1.5"))   # 关注股票急涨急跌阈值（%），默认沿用 BTC 同级 1.5
+STOCK_DIGEST_PCT = 1.0                            # 整点报告只列 |24h涨跌| 超过此值的股票（%）
 # 累计下跌告警：从近 N 小时高点回撤超过 X% 触发；同品种冷却 1 小时
 DIP_LOOKBACK_H = float(os.environ.get("TB_DIP_LOOKBACK_H", "4"))     # 回看窗口（小时）
 DIP_PCT = float(os.environ.get("TB_DIP_PCT", "3.0"))                 # 回撤阈值(%)
@@ -765,27 +768,30 @@ class Notifier:
 
     @staticmethod
     def _in_quiet_hours(now: datetime | None = None) -> bool:
-        """当前是否处于夜间邮件静默时段 [QUIET_START, QUIET_END)（可跨零点）。"""
-        h = (now or datetime.now()).hour
-        start, end = EMAIL_QUIET_START_HOUR, EMAIL_QUIET_END_HOUR
+        """当前是否处于免打扰（DND）时段 [DND_START, DND_END)（分钟精度，可跨零点）。
+
+        默认 [20:05, 07:55)。此期间所有邮件静默；整点摘要也完全停发。
+        """
+        now = now or datetime.now()
+        m = now.hour * 60 + now.minute
+        start = DND_START_H * 60 + DND_START_M
+        end = DND_END_H * 60 + DND_END_M
         if start == end:
             return False
         if start < end:
-            return start <= h < end
-        return h >= start or h < end   # 跨零点，如 22..8
+            return start <= m < end
+        return m >= start or m < end   # 跨零点，如 20:05..07:55
 
-    def _email_allowed_now(self, email_priority: bool) -> bool:
-        """夜间静默时段只放行 email_priority（巨鲸1号）；其余时段全部放行。"""
-        if not self._in_quiet_hours():
-            return True
-        return email_priority
+    def _email_allowed_now(self, email_priority: bool = False) -> bool:
+        """免打扰时段所有邮件全静默（不再有白名单）；其余时段放行。"""
+        return not self._in_quiet_hours()
 
     def send(self, text: str, email_priority: bool = False, email: bool = True) -> None:
         """推送一条消息。
 
-        - 电报/微信：始终发送。
-        - 邮件：email=False 时完全不发（如急涨急跌/关口，只在整点摘要体现）；
-                否则白天发、夜间静默时段仅放行 email_priority（巨鲸1号）。
+        - 电报/微信：始终发送（除整点摘要在 DND 时段由 _digest_loop 整体跳过）。
+        - 邮件：email=False 时完全不发（整数关口用）；否则 DND 时段全静默、其余时段发。
+          （email_priority 保留参数位，当前 DND 无白名单。）
         """
         if self.enabled:
             try:
@@ -1115,7 +1121,13 @@ class Engine:
         if changed:
             self.save()
 
-    def _fast_alert(self, sym: str, price: float) -> None:
+    def _fast_alert(self, sym: str, price: float, display: str | None = None,
+                    threshold: float | None = None, unit: str = "USDT") -> None:
+        """10 分钟窗口急涨急跌检测（BTC/ETH 与股票共用同一窗口/冷却/通知机制）。
+
+        sym 同时充当 buffer 与冷却 key（BTC/ETH 用 symbol，股票用代码）。
+        display/threshold 默认走 crypto 分支，BTC/ETH 调用方式与结果完全不变。
+        """
         buf = self.pbuf.setdefault(sym, collections.deque())
         t = time.time()
         buf.append((t, price))
@@ -1124,12 +1136,19 @@ class Engine:
         if t - buf[0][0] < ALERT_WINDOW * 0.9:
             return
         ret = (price / buf[0][1] - 1) * 100
-        if abs(ret) >= ALERT_PCT[sym]:
+        thr = ALERT_PCT[sym] if threshold is None else threshold
+        name = NAMES[sym] if display is None else display
+        if abs(ret) >= thr:
             d = 1 if ret > 0 else -1
             if t - self.last_alert.get((sym, d), 0) > ALERT_COOLDOWN:
                 self.last_alert[(sym, d)] = t
-                self.notify.send(f"⚠️ {NAMES[sym]} 10 分钟内{'上涨' if d > 0 else '下跌'} {abs(ret):.2f}%\n"
-                                 f"{buf[0][1]:,.2f} → {price:,.2f} USDT")
+                self.notify.send(f"⚠️ {name} 10 分钟内{'上涨' if d > 0 else '下跌'} {abs(ret):.2f}%\n"
+                                 f"{buf[0][1]:,.2f} → {price:,.2f} {unit}")
+
+    def _stock_fast_alert(self, code: str, price: float) -> None:
+        """关注股票急涨急跌：复用 _fast_alert 的窗口/冷却/通知机制（阈值 STOCK_ALERT_PCT）。"""
+        self._fast_alert(f"STOCK:{code}", price, display=code,
+                         threshold=STOCK_ALERT_PCT, unit="USD")
 
     def _dip_alert(self, sym: str, price: float) -> None:
         """从近 N 小时高点回撤 ≥ DIP_PCT% 时告警（抓住持续阴跌）。同品种冷却 DIP_COOLDOWN。"""
@@ -1381,8 +1400,11 @@ class Engine:
         self.save()
 
     def _digest_loop(self) -> None:
-        """独立整点推送线程：整点后 5~90 秒窗口内、且本小时未发，则推送一次 digest。
+        """独立整点推送线程。
 
+        - 整点后 5~90 秒窗口内、且本小时未发，则推送一次 digest。
+        - 免打扰时段（DND，默认 20:05–07:55）：整点摘要**完全停发**（电报也不发）。
+        - 整点摘要**电报每小时**发；**邮件每 DIGEST_EMAIL_EVERY_H 小时**发一次。
         与 cycle 解耦，避免 warm_up/cycle 时机漂移导致推送落在非整点（如 11:07）。
         """
         while not self.stop_flag:
@@ -1390,10 +1412,15 @@ class Engine:
                 now = time.time()
                 lt = time.localtime(now)
                 hour_bucket = int(now // 3600)
-                # 整点后 5 秒起、90 秒内，且本小时尚未推送
-                if lt.tm_min == 0 and 5 <= lt.tm_sec <= 90 and hour_bucket != self.last_digest_hour:
+                in_dnd = Notifier._in_quiet_hours(datetime.now())
+                # 整点后 5 秒起、90 秒内，且本小时尚未推送；DND 时段整体跳过
+                if (not in_dnd and lt.tm_min == 0 and 5 <= lt.tm_sec <= 90
+                        and hour_bucket != self.last_digest_hour):
                     self.last_digest_hour = hour_bucket
-                    self.notify.send(self.digest())
+                    # 邮件按 DIGEST_EMAIL_EVERY_H 小时节流；电报每小时
+                    send_email = (DIGEST_EMAIL_EVERY_H <= 1
+                                  or lt.tm_hour % DIGEST_EMAIL_EVERY_H == 0)
+                    self.notify.send(self.digest(), email=send_email)
             except Exception as e:
                 log(f"整点推送异常：{type(e).__name__}: {str(e)[:80]}")
             time.sleep(15)
@@ -1488,22 +1515,36 @@ class Engine:
             pos_lines, total = self._position_lines(zh)
             lines.append(T["pos"].format(T["profit"], total))
             lines.extend(pos_lines)
-            # 🐋 巨鲸动向
+            # 🐋 巨鲸动向（1号 + 2号）
             lines.append("")
             lines.append(self.whale.format_digest(zh))
+            lines.append(self.whale2.format_digest(zh))
+            # 📈 关注股票 24 小时涨跌（仅列出 |涨跌| > STOCK_DIGEST_PCT，否则整段不出现）
+            stock_hits = []
+            for s in self.stock_list():
+                q = self.stock_q.get(s) or {}
+                chg = q.get("chg_pct")
+                if chg is None or q.get("price") is None or abs(chg) <= STOCK_DIGEST_PCT:
+                    continue
+                stock_hits.append((s, q["price"], chg))
+            if stock_hits:
+                lines.append("")
+                title = "📈 关注股票 24 小时涨跌" if zh else "📈 Watchlist 24h"
+                lines.append(title)
+                stock_hits.sort(key=lambda x: -x[2])
+                for code, price, chg in stock_hits:
+                    lines.append(f"• {code}: ${price:,.2f}（24h {chg:+.2f}%）")
             return "\n".join(lines)
 
     def _on_whale_event(self, event: dict) -> None:
-        """巨鲸异动：电报实时推；邮件白天全部发，夜间静默时段巨鲸1号/2号仍发邮件。"""
+        """巨鲸异动：电报实时推；邮件在免打扰时段全静默（无白名单），其余时段发。"""
         text = format_event(event)
-        is_whale = event.get("label") in ("巨鲸1号", "巨鲸2号")   # 夜间白名单：两个巨鲸都放行
         try:
-            # 电报全天正常；夜间静默不影响电报
-            self.notify.send(text, email_priority=is_whale)
+            self.notify.send(text)
         except Exception:
             pass
         # _send_email 是直发 Resend（不走 notify 队列），需单独做静默判断
-        if self.notify._email_allowed_now(is_whale):
+        if self.notify._email_allowed_now():
             self._send_email(text, subject=f"🐋 {event.get('label','巨鲸')}异动 · {event.get('kind','')}")
 
     def _on_chain_event(self, event: dict) -> None:
@@ -1820,6 +1861,8 @@ class Engine:
                         self.stock_q[s] = {"price": price, "prev": prev, "open_now": d["open_now"],
                                            "chg_pct": (price / prev - 1) * 100 if price and prev else None,
                                            "spark": [b[4] for b in d["bars"]][-80:], "ts": time.time(), "err": ""}
+                    if price:
+                        self._stock_fast_alert(s, price)   # 关注股票急涨急跌（复用同一窗口/冷却/通知）
                 except Exception as e:
                     with self.lock:
                         self.stock_q.setdefault(s, {"price": None, "prev": None, "chg_pct": None, "spark": [], "open_now": False})

@@ -1,4 +1,8 @@
-"""夜间邮件静默规则测试：22:00-08:00 只有巨鲸1号邮件放行，电报不受影响。"""
+"""免打扰(DND)时段测试：20:05–07:55 整点摘要+所有邮件全静默；08:00 恢复。
+
+- DND 内：所有邮件都不发（无白名单，巨鲸也不发）；整点摘要由 _digest_loop 整体跳过。
+- DND 外：邮件正常。
+"""
 from __future__ import annotations
 
 from datetime import datetime
@@ -8,30 +12,28 @@ import pytest
 from ui.dashboard_server import Notifier
 
 
-def _at(hour, minute=0):
-    return datetime(2026, 12, 10, hour, minute)
+def _at(h, m=0):
+    return datetime(2026, 12, 10, h, m)
 
 
-@pytest.mark.parametrize("hour,expect", [
-    (22, True), (23, True), (0, True), (3, True), (7, True),   # 静默时段
-    (21, False), (8, False), (12, False), (19, False),        # 营业时段
+@pytest.mark.parametrize("h,m,expect", [
+    (20, 4, False),   # 20:04 仍免打扰外
+    (20, 5, True),    # 20:05 进入 DND
+    (22, 0, True),
+    (0, 0, True),
+    (7, 54, True),
+    (7, 55, False),   # 07:55 起退出 DND
+    (8, 0, False),
+    (12, 0, False),
+    (19, 59, False),
 ])
-def test_in_quiet_hours_boundaries(hour, expect):
-    assert Notifier._in_quiet_hours(_at(hour)) is expect
-
-
-def test_quiet_window_edge_minutes():
-    # 21:59 营业；22:00 起静默；07:59 静默；08:00 营业
-    assert Notifier._in_quiet_hours(_at(21, 59)) is False
-    assert Notifier._in_quiet_hours(_at(22, 0)) is True
-    assert Notifier._in_quiet_hours(_at(7, 59)) is True
-    assert Notifier._in_quiet_hours(_at(8, 0)) is False
+def test_in_quiet_hours_boundaries(h, m, expect):
+    assert Notifier._in_quiet_hours(_at(h, m)) is expect
 
 
 class _FakeNotifier(Notifier):
     """避开真实配置/线程，只测开关注入逻辑。"""
     def __init__(self, quiet_now):
-        # 不调用父类 __init__，手工设必要字段
         self.email_ok = True
         self.email_to = "x@example.com"
         self._quiet_now = quiet_now
@@ -48,33 +50,28 @@ class _FakeNotifier(Notifier):
     def _in_quiet_hours(self, now=None):
         return self._quiet_now
 
-    # 让 send 走自己的实现
     send = Notifier.send
     _email_allowed_now = Notifier._email_allowed_now
     enabled = property(lambda self: False)
 
 
-def test_quiet_hours_blocks_normal_email():
+def test_dnd_blocks_all_email_no_whitelist():
+    """免打扰时段所有邮件都不发——巨鲸1号/2号也不发。"""
     n = _FakeNotifier(quiet_now=True)
-    n.send("普通消息")
-    assert n.eq.qsize() == 0           # 夜间普通消息不进邮件队列
+    n.send("巨鲸1号异动")
+    n.send("巨鲸2号异动")
+    n.send("回撤")
+    assert n.eq.qsize() == 0
 
 
-def test_quiet_hours_allows_whale1_email():
-    n = _FakeNotifier(quiet_now=True)
-    n.send("巨鲸1号异动", email_priority=True)
-    assert n.eq.qsize() == 1           # 夜间巨鲸1号放行
-
-
-def test_daytime_allows_all_email():
+def test_outside_dnd_all_email_sent():
     n = _FakeNotifier(quiet_now=False)
-    n.send("普通消息")
-    n.send("巨鲸1号异动", email_priority=True)
+    n.send("巨鲸1号异动")
+    n.send("新闻")
     assert n.eq.qsize() == 2
 
 
-def test_email_false_never_sends_mail_even_daytime():
-    """整数关口用 email=False：电报走、邮件永不发（无论白天夜间）。"""
+def test_round_level_never_emails():
     n = _FakeNotifier(quiet_now=False)
     n.send("整数关口", email=False)
     assert n.eq.qsize() == 0
@@ -83,8 +80,7 @@ def test_email_false_never_sends_mail_even_daytime():
     assert n2.eq.qsize() == 0
 
 
-def test_fast_alert_still_emails_by_default():
-    """急涨急跌白天正常发邮件。"""
+def test_fast_alert_emails_outside_dnd():
     n = _FakeNotifier(quiet_now=False)
     n.send("急涨急跌")
     assert n.eq.qsize() == 1
