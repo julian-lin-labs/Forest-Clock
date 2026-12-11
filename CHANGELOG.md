@@ -1,5 +1,20 @@
 # 更新日志（CHANGELOG）
 
+## v0.1.2（阶段 1 收尾）
+
+- 阶段 1 看板模块化：将 `src/ui/dashboard_server.py` 从约 3359 行拆分为 `market_client.py`、`notifier.py`、`account.py`、`page_html.py` 等独立模块，前端 HTML/JS 统一为 `page_html.py` 一份真身，删除历史 `dashboard.html` 与未接线的 `api_routes.py` 副本
+- 修复巨鲸平仓价 0.00：平仓/方向反转时从同币种最近的反向成交取均价，取不到回退开仓价，不再推送占位 0
+- 修复新闻推送语义：严重度高但影响分为 0 时不再实时推送；要求“严重度高且影响分≥30，或影响分≥50”才推送
+- 新增测试：`tests/test_whale3_monitor.py` 平仓成交价回归测试，`tests/test_news_alerts.py` 推送过滤测试；全量 220 项测试通过
+- 修复 `--selftest` 两项失败（sklines StubEngine 缺 stock_list、413 测试体过小），自测 47/47 通过，退出码语义清晰
+- 清理重复定义与死代码：删除 `new_pos`/`clean`/`dir_label` 重复副本，删除 `News.highlights` 后残留的 DB 初始化代码
+- 版本/文档对齐：pyproject.toml、README、CHANGELOG 统一到 0.1.2，测试数更新为 220
+
+## v0.1.1（阶段 1 拆分基线）
+
+- 阶段 1 看板模块化初版：抽取 `page_html.py`（PAGE 前端真身）与 `api_routes.py`（Access/Handler/MANIFEST），`dashboard_server.py` 从约 3359 行压至约 2837 行
+- 阶段 1.3 账户/模拟持仓：新增 `src/ui/account.py` 纯函数模块，`dashboard_server.py` 改为薄包装调用
+
 ## v0.1.0（阶段 0 公开基线）
 
 首个公开版本：个人加密货币量化研究、风险辅助与实时监控看板（模拟仓，不下真实订单）。

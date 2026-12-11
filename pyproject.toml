@@ -1,6 +1,6 @@
 [project]
 name = "forest-clock"
-version = "0.1.0"
+version = "0.1.2"
 description = "Forest Clock - 个人加密货币量化研究、风险监控与实时看板"
 requires-python = ">=3.10"
 readme = "README.md"
