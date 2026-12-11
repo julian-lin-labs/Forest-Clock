@@ -4,7 +4,7 @@
 
 > ⚠️ **研究框架，不构成投资建议，不保证任何收益。** 所有仓位均为**模拟**；本项目不使用交易所 API Key，不下真实订单。
 
-当前公开版本目标：**0.1.0**。阶段 0 决策见 [`docs/decisions/public-2026-12-11.md`](docs/decisions/public-2026-12-11.md)。
+当前公开版本目标：**0.1.2**。阶段 0 决策见 [`docs/decisions/public-2026-12-11.md`](docs/decisions/public-2026-12-11.md)。
 
 ## 能做什么
 
@@ -62,7 +62,7 @@ python3 -m venv .venv
 PYTHONPATH=src .venv/bin/pytest -q
 ```
 
-基线预期：**211 tests passed**。测试结果以实际输出为准。
+基线预期：**220 tests passed**。测试结果以实际输出为准。
 
 ### 2. 启动本地看板
 
