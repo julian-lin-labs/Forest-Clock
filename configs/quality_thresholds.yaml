@@ -1,0 +1,21 @@
+# 数据质量检查阈值配置
+#
+# 按 symbol 配置，未配置的 symbol 回退到 default 段；default 段也缺失的字段
+# 回退到代码内置默认值（见 src/quality/checks.py 的 QualityThresholds）。
+#
+# 字段含义详见 docs/quality_spec.md。
+
+default:
+  extreme_move_threshold: 0.20       # 相邻K线收盘价变动超过此比例视为极端跳变
+  volume_outlier_multiplier: 10.0    # 成交量超过近期中位数此倍数视为异常
+  expected_interval_minutes: 1       # 预期K线间隔（分钟），用于缺口检测
+
+BTCUSDT:
+  extreme_move_threshold: 0.15
+  volume_outlier_multiplier: 10.0
+  expected_interval_minutes: 1
+
+ETHUSDT:
+  extreme_move_threshold: 0.20
+  volume_outlier_multiplier: 12.0
+  expected_interval_minutes: 1
