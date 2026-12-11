@@ -114,17 +114,22 @@ def test_chainwatch_stop_closes_db(monkeypatch):
 
 
 def test_watchlist_stop_all_clears():
-    """WhaleWatchlist.stop_all() 停止各 whale 线程并清空字典。"""
+    """WhaleWatchlist.stop_all() 停止各 whale 线程并清空字典（带轮询等待避免时序敏感）。"""
     import tempfile, os
     path = os.path.join(tempfile.mkdtemp(), "wl.json")
     wl = WhaleWatchlist(path=path)
     w = HyperliquidWhale(address="0xfeed", poll_sec=60)
     wl.whales["0xfeed"] = w
-    w.start()
-    time.sleep(0.05)
+    t = w.start()
+    deadline = time.time() + 1.0
+    while not w.thread_alive and time.time() < deadline:
+        time.sleep(0.01)
     wl.stop_all()
     assert wl.whales == {}
-    assert w.thread_alive is False
+    deadline = time.time() + 2.0
+    while t.is_alive() and time.time() < deadline:
+        time.sleep(0.01)
+    assert not t.is_alive(), "whale 线程应在 stop_all 后退出"
 
 
 def test_notifier_stop_joins_workers():

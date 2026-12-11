@@ -52,6 +52,8 @@ from pathlib import Path
 
 # 同目录导入巨鲸监控模块（dashboard_server.py 由 systemd 直接执行，无 PYTHONPATH）
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+# src/ 加入路径：market_client 的 `from ingest.binance_client import ...` 需要它（systemd 无 PYTHONPATH）
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from whale import HyperliquidWhale, WhaleWatchlist, MOVE_THRESHOLD_USD, format_event  # noqa: E402
 from chainwatch import ChainWatch, format_chain_event  # noqa: E402
 from market_client import HOSTS, YRANGES, BinanceClient, Yahoo, clip, log  # noqa: E402
@@ -1178,7 +1180,7 @@ class Engine:
         """独立整点推送线程。
 
         - 整点后 5~90 秒窗口内、且本小时未发，则推送一次 digest。
-        - 免打扰时段（DND，默认 20:05–07:55）：整点摘要**完全停发**（电报也不发）。
+        - 免打扰时段（DND，默认 20:05–07:55）：电报照常每小时发，仅邮件被 Notifier 内部 DND 门控静默。
         - 整点摘要**电报每小时**发；**邮件每 DIGEST_EMAIL_EVERY_H 小时**发一次。
         与 cycle 解耦，避免 warm_up/cycle 时机漂移导致推送落在非整点（如 11:07）。
         """
