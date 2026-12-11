@@ -52,6 +52,25 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from whale import HyperliquidWhale, WhaleWatchlist, MOVE_THRESHOLD_USD, format_event  # noqa: E402
 from chainwatch import ChainWatch, format_chain_event  # noqa: E402
+from market_client import HOSTS, YRANGES, Binance, Yahoo, clip, log  # noqa: E402
+from notifier import DND_START_H, DND_START_M, DND_END_H, DND_END_M, WEIXIN_TARGET, EMAIL_HOST, EMAIL_PORT, EMAIL_USER, EMAIL_PASS, EMAIL_TO, EMAIL_FROM_NAME, TG_FILE, tg_call, Notifier, setup_telegram  # noqa: E402
+from account import compute_accounts as _acct_compute_accounts, normalize_stock_list as _acct_normalize_stock_list, position_lines as _acct_position_lines  # noqa: E402
+
+# 急涨急跌/回撤/整关口告警阈值
+ALERT_MOVE_PCT = float(os.environ.get("TB_ALERT_MOVE_PCT", "1.5"))
+POS_STOP_LOSS_U = float(os.environ.get("TB_POS_STOP_LOSS_U", "-30"))
+POS_TAKE_PROFIT_U = float(os.environ.get("TB_POS_TAKE_PROFIT_U", "200"))
+DIGEST_LANG = os.environ.get("TB_DIGEST_LANG", "zh").lower()
+ALERT_PCT = {"BTCUSDT": float(os.environ.get("TB_ALERT_BTC", "1.0")), "ETHUSDT": float(os.environ.get("TB_ALERT_ETH", "1.5"))}
+ALERT_WINDOW, ALERT_COOLDOWN = 600, 3600
+STOCK_ALERT_PCT = float(os.environ.get("TB_ALERT_STOCK", "1.5"))
+STOCK_DIGEST_PCT = 1.0
+DIP_LOOKBACK_H = float(os.environ.get("TB_DIP_LOOKBACK_H", "4"))
+DIP_PCT = float(os.environ.get("TB_DIP_PCT", "3.0"))
+DIP_COOLDOWN = 3600
+ROUND_STEP = {"BTCUSDT": 1000.0, "ETHUSDT": 100.0}
+ROUND_COOLDOWN = 3600
+
 
 # 链上地址配置（噪音分类）。默认留空——公开版不含任何真实地址。
 # 本地运行经环境变量注入（systemd 服务）：
@@ -79,9 +98,6 @@ WHALE3_ADDRESS = os.environ.get("TB_WHALE3_ADDRESS", "")
 WHALE3_MOVE_THRESHOLD_USD = float(os.environ.get("TB_WHALE3_MOVE_THRESHOLD_USD", "250000"))
 
 # ------------------------------ 配置 ------------------------------
-HOSTS = ["https://data-api.binance.vision"] + (
-    [] if os.environ.get("TRADINGBOX_DISABLE_BINANCE_FALLBACK") else ["https://api.binance.com"]
-)
 SYMBOLS = ("BTCUSDT", "ETHUSDT")
 NAMES = {"BTCUSDT": "BTC", "ETHUSDT": "ETH"}
 KEYS = ("BTC_short", "ETH_short", "BTC_long", "ETH_long")
@@ -101,25 +117,9 @@ DIGEST_INTERVAL_SEC = 3600                       # 电报摘要推送间隔：�
 DIGEST_EMAIL_EVERY_H = int(os.environ.get("TB_DIGEST_EMAIL_EVERY_H", "4"))  # 整点摘要邮件每 N 小时发一次（电报仍每小时）
 # 免打扰时段（DND）：此期间整点摘要完全停发（电报+邮件），且所有邮件全静默。
 # 窗口 = [DND_START_HH:MM, DND_END_HH:MM)，跨零点。默认 20:05 – 07:55，08:00 起恢复。
-DND_START_H, DND_START_M = 20, 5
-DND_END_H, DND_END_M = 7, 55
-ALERT_MOVE_PCT = float(os.environ.get("TB_ALERT_MOVE_PCT", "1.5"))   # 推送模板：15m 急涨急跌阈值(%)
 POS_STOP_LOSS_U = float(os.environ.get("TB_POS_STOP_LOSS_U", "-30"))   # 推送模板：单仓浮亏预警阈值(U)
 POS_TAKE_PROFIT_U = float(os.environ.get("TB_POS_TAKE_PROFIT_U", "200"))  # 推送模板：单仓浮盈止盈阈值(U)
 DIGEST_LANG = os.environ.get("TB_DIGEST_LANG", "zh").lower()   # 推送语言：zh / en
-# 微信推送目标（Hermes 通道，形如 weixin:<chat_id>）。空 = 不发微信。
-# 通过本机 `hermes send --to <target>` 外发，复用 Hermes gateway 凭据，不在此进程直连 iLink。
-WEIXIN_TARGET = os.environ.get("TB_WEIXIN_TARGET", "").strip()
-# 邮件推送：发件凭据走环境变量（不入库、不硬编码）。收件人 TB_EMAIL_TO，空 = 不发邮件。
-EMAIL_HOST = os.environ.get("TB_EMAIL_SMTP_HOST", "smtp.qq.com").strip()
-EMAIL_PORT = int(os.environ.get("TB_EMAIL_SMTP_PORT", "465"))
-EMAIL_USER = os.environ.get("TB_EMAIL_USER", "").strip()
-EMAIL_PASS = os.environ.get("TB_EMAIL_PASS", "").strip()
-EMAIL_TO = os.environ.get("TB_EMAIL_TO", "").strip()
-EMAIL_FROM_NAME = os.environ.get("TB_EMAIL_FROM_NAME", "Forest-Clock").strip()  # 发件人显示名
-ENS_ETA = 40.0                                   # 集成权重：exp(-ETA × 近期 Brier)
-ALERT_PCT = {"BTCUSDT": float(os.environ.get("TB_ALERT_BTC", "1.0")), "ETHUSDT": float(os.environ.get("TB_ALERT_ETH", "1.5"))}
-ALERT_WINDOW, ALERT_COOLDOWN = 600, 3600         # 急涨急跌：10 分钟窗口；同方向 1 小时内不重复
 STOCK_ALERT_PCT = float(os.environ.get("TB_ALERT_STOCK", "1.5"))   # 关注股票急涨急跌阈值（%），默认沿用 BTC 同级 1.5
 STOCK_DIGEST_PCT = 1.0                            # 整点报告只列 |24h涨跌| 超过此值的股票（%）
 # 累计下跌告警：从近 N 小时高点回撤超过 X% 触发；同品种冷却 1 小时
@@ -136,117 +136,17 @@ FEEDS = {
     "TheBlock": "https://www.theblock.co/rss.xml",
 }
 RANGES = {"1h": ("1m", 60), "24h": ("5m", 288), "1w": ("1h", 168), "1m": ("4h", 180), "3m": ("1d", 90), "1y": ("1d", 365)}
-YRANGES = {"1d": ("5m", "1d", 300_000), "5d": ("15m", "5d", 900_000), "1mo": ("60m", "1mo", 3_600_000),
-           "3mo": ("1d", "3mo", 86_400_000), "1y": ("1d", "1y", 86_400_000), "5y": ("1wk", "5y", 604_800_000)}
 DEFAULT_TS_HOSTS = []   # 你的 Tailscale 域名（启动时自动探测，或用 TB_TAILSCALE_HOSTS 指定）
 VERSION = "2.1"
-TG_FILE = Path(os.environ.get("TB_TELEGRAM_FILE") or Path.home() / ".forest-clock" / "telegram.json")
-
 
 def now_ms() -> int:
     return int(time.time() * 1000)
-
-
-def clip(x: float, a: float, b: float) -> float:
-    return max(a, min(b, x))
-
-
-def log(msg: str) -> None:
-    print(datetime.now().strftime("%H:%M:%S"), msg, flush=True)
 
 
 def write_atomic(path: Path, text: str) -> None:
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(text, encoding="utf-8")
     os.replace(tmp, path)
-
-
-# ------------------------------ 币安公开行情 ------------------------------
-class Binance:
-    """只读公开接口；带缓存、限频冷却（429/418 时停止请求，避免连累同 IP 的其他任务）。"""
-
-    def __init__(self) -> None:
-        self.lock = threading.Lock()
-        self.cache: dict[str, tuple[float, object]] = {}
-        self.ban_until = 0.0
-        self.last_error = ""
-
-    def _get(self, path: str, params: dict, ttl: float):
-        key = path + "?" + urllib.parse.urlencode(sorted(params.items()))
-        now = time.time()
-        with self.lock:
-            hit = self.cache.get(key)
-        if hit and now - hit[0] < ttl:
-            return hit[1]
-        if now < self.ban_until:
-            if hit:
-                return hit[1]
-            raise RuntimeError(self.last_error or "币安接口冷却中")
-        err: Exception | None = None
-        for host in HOSTS:
-            url = host + path + "?" + urllib.parse.urlencode(params)
-            try:
-                req = urllib.request.Request(url, headers={"User-Agent": "ForestClock/2.1"})
-                with urllib.request.urlopen(req, timeout=6) as r:
-                    data = json.loads(r.read(6_000_000))
-                with self.lock:
-                    if len(self.cache) > 300:
-                        for k in sorted(self.cache, key=lambda z: self.cache[z][0])[:150]:
-                            del self.cache[k]
-                    self.cache[key] = (time.time(), data)
-                self.last_error = ""
-                return data
-            except urllib.error.HTTPError as e:
-                if e.code in (418, 429):
-                    try:
-                        wait = float(e.headers.get("Retry-After") or 0)
-                    except ValueError:
-                        wait = 0.0
-                    wait = clip(max(wait, 120.0 if e.code == 418 else 60.0), 30.0, 3600.0)
-                    self.ban_until = time.time() + wait
-                    self.last_error = f"HTTP {e.code} 限频，冷却 {int(wait)} 秒"
-                    log("币安 " + self.last_error)
-                    if hit:
-                        return hit[1]
-                    raise RuntimeError(self.last_error)
-                err = e
-            except Exception as e:  # 网络/解析错误：换下一个域名
-                err = e
-        self.last_error = f"币安请求失败：{type(err).__name__}"
-        if hit:
-            return hit[1]
-        raise RuntimeError(self.last_error)
-
-    def klines(self, sym: str, interval: str, limit: int = 500, end: int | None = None,
-               start: int | None = None, ttl: float = 2.0) -> list[tuple]:
-        p: dict = {"symbol": sym, "interval": interval, "limit": limit}
-        if end is not None:
-            p["endTime"] = end
-        if start is not None:
-            p["startTime"] = start
-        raw = self._get("/api/v3/klines", p, ttl)
-        # (开盘时间, 开, 高, 低, 收, 量, 收盘时间, 主动买入量)
-        return [(int(k[0]), float(k[1]), float(k[2]), float(k[3]), float(k[4]), float(k[5]), int(k[6]), float(k[9]))
-                for k in raw]
-
-    def history(self, sym: str, interval: str, n: int, ttl: float = 30.0) -> list[tuple]:
-        out: list[tuple] = []
-        end = None
-        while len(out) < n:
-            want = min(1000, n - len(out))
-            ch = self.klines(sym, interval, want, end=end, ttl=ttl)
-            if not ch:
-                break
-            out = ch + out
-            end = ch[0][0] - 1
-            if len(ch) < want:
-                break
-        return out[-n:]
-
-    def ticker(self, sym: str, ttl: float = 30.0) -> dict:
-        d = self._get("/api/v3/ticker/24hr", {"symbol": sym}, ttl)
-        return {"price": float(d["lastPrice"]), "open24": float(d["openPrice"]),
-                "chg": float(d["priceChange"]), "chg_pct": float(d["priceChangePercent"])}
 
 
 # ------------------------------ 雅虎财经（股票 K 线，非官方公开接口） ------------------------------
@@ -277,87 +177,6 @@ class JsonStore:
                 write_atomic(self.path, json.dumps(data, ensure_ascii=False, indent=2))
             except Exception:
                 pass
-
-
-class Yahoo:
-    def __init__(self) -> None:
-        self.lock = threading.Lock()
-        self.cache: dict = {}
-        self.cool_until = 0.0
-        self.last_error = ""
-
-    def search(self, q: str, limit: int = 8) -> list[dict]:
-        """雅虎公开搜索接口：按关键词返回股票候选（代码/名称/交易所）。"""
-        q = (q or "").strip()
-        if not q or len(q) > 40:
-            return []
-        url = ("https://query1.finance.yahoo.com/v1/finance/search?"
-               + urllib.parse.urlencode({"q": q, "quotesCount": limit, "newsCount": 0, "listsCount": 0}))
-        try:
-            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) ForestClock"})
-            with urllib.request.urlopen(req, timeout=8) as r:
-                d = json.loads(r.read(2_000_000))
-        except Exception:
-            return []
-        out = []
-        for it in (d.get("quotes") or []):
-            sym = it.get("symbol") or ""
-            if not re.fullmatch(r"[A-Z0-9.\-]{1,10}", sym):
-                continue
-            if it.get("quoteType") not in (None, "EQUITY", "ETF"):
-                continue
-            out.append({"symbol": sym, "name": it.get("shortname") or it.get("longname") or sym,
-                        "exch": it.get("exchDisp") or it.get("exchange") or "", "type": it.get("quoteType") or ""})
-        return out
-
-    def chart(self, sym: str, rng: str, ttl: float = 30.0) -> dict:
-        if rng not in YRANGES or not re.fullmatch(r"[A-Z0-9.\-]{1,10}", sym):
-            raise ValueError("参数错误")
-        key = (sym, rng)
-        with self.lock:
-            hit = self.cache.get(key)
-        now = time.time()
-        if hit and now - hit[0] < ttl:
-            return hit[1]
-        if now < self.cool_until:
-            if hit:
-                return hit[1]
-            raise RuntimeError(self.last_error or "雅虎接口冷却中")
-        interval, yr, ims = YRANGES[rng]
-        url = (f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(sym)}"
-               f"?range={yr}&interval={interval}&includePrePost=false")
-        try:
-            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) ForestClock"})
-            with urllib.request.urlopen(req, timeout=8) as r:
-                d = json.loads(r.read(4_000_000))
-            res = d["chart"]["result"][0]
-            q, meta = res["indicators"]["quote"][0], res["meta"]
-            bars = []
-            for i, t in enumerate(res.get("timestamp") or []):
-                o, h, l, c = q["open"][i], q["high"][i], q["low"][i], q["close"][i]
-                if None in (o, h, l, c):
-                    continue
-                bars.append((t * 1000, o, h, l, c, q["volume"][i] or 0, t * 1000 + ims - 1))
-            reg = (meta.get("currentTradingPeriod") or {}).get("regular") or {}
-            out = {"bars": bars, "price": meta.get("regularMarketPrice") or (bars[-1][4] if bars else None),
-                   "prev": meta.get("chartPreviousClose") or meta.get("previousClose"), "ims": ims,
-                   "open_now": bool(reg and reg.get("start", 0) <= now <= reg.get("end", 0))}
-            self.last_error = ""
-        except urllib.error.HTTPError as e:
-            if e.code in (401, 403, 429):
-                self.cool_until = now + 300
-            self.last_error = f"雅虎接口 HTTP {e.code}"
-            if hit:
-                return hit[1]
-            raise RuntimeError(self.last_error)
-        except Exception as e:
-            self.last_error = f"雅虎接口失败：{type(e).__name__}"
-            if hit:
-                return hit[1]
-            raise RuntimeError(self.last_error)
-        with self.lock:
-            self.cache[key] = (time.time(), out)
-        return out
 
 
 # ------------------------------ 特征 ------------------------------
@@ -721,239 +540,48 @@ class News:
         return sorted(self.items, key=lambda z: -abs(z["impact"]) * (1 + z["n"] * 0.1))[:3]
 
 
-# ------------------------------ 电报推送（token 只在本机文件/环境变量中） ------------------------------
-def tg_call(token: str, method: str, data: dict, timeout: int = 20) -> dict:
-    url = f"https://api.telegram.org/bot{token}/{method}"
-    req = urllib.request.Request(url, data=urllib.parse.urlencode(data).encode())
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.loads(r.read(1_000_000))
+        self.lock = threading.Lock()
+        self.c = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None)
+        self.c.execute("PRAGMA journal_mode=WAL")
+        self.c.execute("PRAGMA synchronous=NORMAL")
+        self.c.executescript(SCHEMA)
+
+    def run(self, sql: str, args: tuple = ()) -> int:
+        with self.lock:
+            return self.c.execute(sql, args).rowcount
+
+    def all(self, sql: str, args: tuple = ()) -> list[dict]:
+        with self.lock:
+            cur = self.c.execute(sql, args)
+            cols = [d[0] for d in cur.description]
+            return [dict(zip(cols, r)) for r in cur.fetchall()]
 
 
-class Notifier:
-    def __init__(self) -> None:
-        self.token, self.chat = self._load()
-        self.q: queue.Queue = queue.Queue(maxsize=200)
-        self.wq: queue.Queue = queue.Queue(maxsize=200)   # 微信发送队列
-        self.eq: queue.Queue = queue.Queue(maxsize=200)   # 邮件发送队列
-        self.weixin_target = WEIXIN_TARGET
-        # 邮件通道走 Resend（本机 SMTP 出站被阻断）：以 ~/.forest-clock/resend.env 是否有 key 判定
-        _resend_key = ""
-        try:
-            for line in (Path.home() / ".forest-clock" / "resend.env").read_text(encoding="utf-8").splitlines():
-                if line.startswith("RESEND_API_KEY="):
-                    _resend_key = line.split("=", 1)[1].strip()
-        except OSError:
-            _resend_key = ""
-        self.email_ok = bool(_resend_key)
-        self.email_to = EMAIL_TO
-        self.last_ok, self.last_err = 0.0, "" if self.enabled else "未配置（运行 --setup-telegram）"
-        self.wx_last_ok, self.wx_last_err = 0.0, "" if self.weixin_target else "未配置（TB_WEIXIN_TARGET 为空）"
-        self.em_last_ok, self.em_last_err = 0.0, "" if self.email_ok else "未配置（缺 ~/.forest-clock/resend.env RESEND_API_KEY）"
-        if self.enabled:
-            threading.Thread(target=self._worker, daemon=True, name="telegram").start()
-        if self.weixin_target:
-            threading.Thread(target=self._weixin_worker, daemon=True, name="weixin").start()
-        if self.email_ok:
-            threading.Thread(target=self._email_worker, daemon=True, name="email").start()
-
-    @staticmethod
-    def _load() -> tuple[str, str]:
-        t, c = os.environ.get("TB_TELEGRAM_TOKEN", "").strip(), os.environ.get("TB_TELEGRAM_CHAT", "").strip()
-        if not (t and c):
-            try:
-                d = json.loads(TG_FILE.read_text(encoding="utf-8"))
-                t, c = str(d.get("token", "")).strip(), str(d.get("chat_id", "")).strip()
-            except (OSError, ValueError):
-                t = c = ""
-        return t, c
-
-    @property
-    def enabled(self) -> bool:
-        return bool(self.token and self.chat)
-
-    @staticmethod
-    def _in_quiet_hours(now: datetime | None = None) -> bool:
-        """当前是否处于免打扰（DND）时段 [DND_START, DND_END)（分钟精度，可跨零点）。
-
-        默认 [20:05, 07:55)。此期间所有邮件静默；整点摘要也完全停发。
-        """
-        now = now or datetime.now()
-        m = now.hour * 60 + now.minute
-        start = DND_START_H * 60 + DND_START_M
-        end = DND_END_H * 60 + DND_END_M
-        if start == end:
-            return False
-        if start < end:
-            return start <= m < end
-        return m >= start or m < end   # 跨零点，如 20:05..07:55
-
-    def _email_allowed_now(self, email_priority: bool = False) -> bool:
-        """免打扰时段所有邮件全静默（不再有白名单）；其余时段放行。"""
-        return not self._in_quiet_hours()
-
-    def send(self, text: str, email_priority: bool = False, email: bool = True) -> None:
-        """推送一条消息。
-
-        - 电报/微信：始终发送（除整点摘要在 DND 时段由 _digest_loop 整体跳过）。
-        - 邮件：email=False 时完全不发（整数关口用）；否则 DND 时段全静默、其余时段发。
-          （email_priority 保留参数位，当前 DND 无白名单。）
-        """
-        if self.enabled:
-            try:
-                self.q.put_nowait(text[:3500])
-            except queue.Full:
-                pass
-        if self.weixin_target:
-            try:
-                self.wq.put_nowait(text[:3500])
-            except queue.Full:
-                pass
-        if email and self.email_ok and self._email_allowed_now(email_priority):
-            try:
-                self.eq.put_nowait(text[:50000])
-            except queue.Full:
-                pass
-
-    def _email_worker(self) -> None:
-        """邮件通道：经 Resend HTTPS API 发送（本机 SMTP 出站被阻断，不能用）。
-
-        凭据读 ~/.forest-clock/resend.env（RESEND_API_KEY/FROM/TO），绝不进仓库。
-        """
-        import urllib.request as _ur
-        while True:
-            text = self.eq.get()
-            cfg = {}
-            try:
-                for line in (Path.home() / ".forest-clock" / "resend.env").read_text(encoding="utf-8").splitlines():
-                    if "=" in line and not line.startswith("#"):
-                        k, v = line.split("=", 1)
-                        cfg[k.strip()] = v.strip()
-            except OSError:
-                cfg = {}
-            key = cfg.get("RESEND_API_KEY", "")
-            to = cfg.get("RESEND_TO", "") or self.email_to
-            if not key:
-                self.em_last_err = "未配置（缺 ~/.forest-clock/resend.env RESEND_API_KEY）"
-                time.sleep(1.1)
-                continue
-            body = json.dumps({
-                "from": cfg.get("RESEND_FROM", "onboarding@resend.dev"), "to": [to],
-                "subject": self._email_subject(text), "text": text[:5000],
-            }).encode()
-            req = _ur.Request("https://api.resend.com/emails", data=body, method="POST",
-                              headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json",
-                                       "User-Agent": "ForestClock/1.0 (+dashboard)"})
-            for _ in range(3):
-                try:
-                    with _ur.urlopen(req, timeout=25) as r:
-                        r.read()
-                    self.em_last_ok, self.em_last_err = time.time(), ""
-                    break
-                except Exception as e:
-                    self.em_last_err = f"Resend 发送失败（{type(e).__name__}: {str(e)[:150]}）"
-                    time.sleep(5)
-            time.sleep(1.1)
-
-    @staticmethod
-    def _email_subject(text: str) -> str:
-        """从推送文本首行生成邮件主题（截断到 78 字符）。"""
-        head = next((ln.strip() for ln in text.splitlines() if ln.strip()), "Forest Clock")
-        head = head[:78]
-        return f"[Forest Clock] {head}"
-
-    def _weixin_worker(self) -> None:
-        """微信通道：走本机 `hermes send --to <target>`（Hermes gateway 凭据），不直连 iLink。"""
-        hermes = os.environ.get("HERMES_BIN") or "hermes"
-        while True:
-            text = self.wq.get()
-            for _ in range(3):
-                try:
-                    r = subprocess.run([hermes, "send", "--to", self.weixin_target, text],
-                                       capture_output=True, text=True, timeout=60)
-                    if r.returncode == 0:
-                        self.wx_last_ok, self.wx_last_err = time.time(), ""
-                    else:
-                        self.wx_last_err = f"hermes send 退出码 {r.returncode}: {(r.stderr or r.stdout or '')[:200]}"
-                        time.sleep(3)
-                    break
-                except subprocess.TimeoutExpired:
-                    self.wx_last_err = "hermes send 超时"
-                    time.sleep(3)
-                except Exception as e:
-                    self.wx_last_err = f"微信发送失败（{type(e).__name__}）"
-                    time.sleep(3)
-            time.sleep(1.1)
-
-    def _worker(self) -> None:
-        while True:
-            text = self.q.get()
-            for _ in range(3):
-                try:
-                    tg_call(self.token, "sendMessage", {"chat_id": self.chat, "text": text, "disable_web_page_preview": "true"})
-                    self.last_ok, self.last_err = time.time(), ""
-                    break
-                except urllib.error.HTTPError as e:
-                    self.last_err = f"Telegram HTTP {e.code}"
-                    if e.code == 429:
-                        try:
-                            time.sleep(clip(float(json.loads(e.read()).get("parameters", {}).get("retry_after", 5)), 1, 60))
-                        except Exception:
-                            time.sleep(5)
-                    elif e.code in (400, 401, 403, 404):
-                        break
-                    else:
-                        time.sleep(3)
-                except Exception as e:
-                    self.last_err = f"Telegram 发送失败（{type(e).__name__}）"
-                    time.sleep(3)
-            time.sleep(1.1)
-
-    def status(self) -> dict:
-        return {"enabled": self.enabled, "last_ok": self.last_ok, "err": self.last_err,
-                "weixin_enabled": bool(self.weixin_target), "weixin_target": self.weixin_target,
-                "weixin_last_ok": self.wx_last_ok, "weixin_err": self.wx_last_err,
-                "email_enabled": self.email_ok, "email_to": self.email_to,
-                "email_last_ok": self.em_last_ok, "email_err": self.em_last_err}
+# ------------------------------ 模拟引擎 ------------------------------
+SYM = {"BTC": "BTCUSDT", "ETH": "ETHUSDT"}
+HZ_LABEL = {"short": "未来1小时", "long": "未来15天"}
 
 
-def setup_telegram() -> int:
-    token = getpass.getpass("粘贴机器人 token（输入时不会显示）：").strip()
-    if not re.fullmatch(r"\d{6,12}:[A-Za-z0-9_\-]{30,50}", token):
-        print("token 格式不对，应类似 123456789:AAxxxxxxxx…（请从 @BotFather 复制）")
-        return 1
-    try:
-        me = tg_call(token, "getMe", {})["result"]
-    except Exception as e:
-        print(f"无法连接 Telegram 或 token 无效（{type(e).__name__}）。请检查 token 和网络。")
-        return 1
-    print(f"机器人：@{me.get('username')}。请现在打开它，点 Start 并随便发一句话（例如 hi），最多等 5 分钟…")
-    chat, offset, end = None, 0, time.time() + 300
-    while time.time() < end and chat is None:
-        try:
-            for u in tg_call(token, "getUpdates", {"timeout": 25, "offset": offset}, timeout=40).get("result", []):
-                offset = u["update_id"] + 1
-                m = u.get("message") or {}
-                if (m.get("chat") or {}).get("type") == "private":
-                    chat = m["chat"]["id"]
-        except Exception:
-            time.sleep(2)
-    if chat is None:
-        print("没有收到消息，已取消。请再运行一次，并确认是在机器人的私聊里发的消息。")
-        return 1
-    TG_FILE.parent.mkdir(parents=True, exist_ok=True)
-    os.chmod(TG_FILE.parent, 0o700)
-    fd = os.open(TG_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump({"token": token, "chat_id": str(chat)}, f)
-    try:
-        tg_call(token, "sendMessage", {"chat_id": str(chat), "text": "✅ Forest Clock 已连接电报。之后每个整点推送一次行情与预测，急涨急跌和重要新闻会单独提醒。"})
-        print(f"完成：已保存到 {TG_FILE}（权限 600），测试消息已发送。重启仪表盘后生效。")
-    except Exception as e:
-        print(f"已保存配置，但测试消息发送失败（{type(e).__name__}）。")
-    return 0
+def new_pos(key: str) -> dict:
+    name, hz = key.split("_")
+    return {"key": key, "sym": SYM[name], "hz": hz, "side": 0, "qty": 0.0, "entry": 0.0, "entry_ms": 0,
+            "exit_ms": 0, "stop": 0.0, "entry_cost": 0.0, "realized": 0.0, "p_entry": None, "mu": None,
+            "sig": None, "trades": [], "flat_reason": "等待首个预测"}
 
 
-# ------------------------------ SQLite 历史库 ------------------------------
+def clean(o):
+    if isinstance(o, float):
+        return o if math.isfinite(o) else None
+    if isinstance(o, dict):
+        return {k: clean(v) for k, v in o.items()}
+    if isinstance(o, (list, tuple)):
+        return [clean(v) for v in o]
+    return o
+
+
+def dir_label(d: int) -> str:
+    return "看多 ▲" if d > 0 else "看空 ▼" if d < 0 else "观望"
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS predictions(
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, k TEXT, hz TEXT, horizon_ms INTEGER, t_pred INTEGER, matures INTEGER,
@@ -1013,6 +641,8 @@ def clean(o):
 
 def dir_label(d: int) -> str:
     return "看多 ▲" if d > 0 else "看空 ▼" if d < 0 else "观望"
+
+
 
 
 class Engine:
@@ -1622,29 +1252,7 @@ class Engine:
         return None
 
     def _position_lines(self, zh: bool = True) -> tuple[list[str], float]:
-        """按短线/长线分行汇总各币种仓位方向与盈亏，附阈值标签；返回(行列表, 总盈亏)。"""
-        total = 0.0
-        out = []
-        for hz, label in (("short", "短线" if zh else "Short"), ("long", "长线" if zh else "Long")):
-            segs = []
-            for n in ("BTC", "ETH"):
-                pos = self.pos.get(f"{n}_{hz}")
-                if not pos or not pos["side"]:
-                    segs.append(f"{n} {'空仓' if zh else 'flat'}")
-                    continue
-                pr = (self.prices.get(pos["sym"]) or {}).get("price", pos["entry"])
-                pnl = pos["side"] * pos["qty"] * (pr - pos["entry"])
-                total += pnl
-                tag = ""
-                if pnl <= POS_STOP_LOSS_U:
-                    tag = " ❗触及止损预警" if zh else " ❗stop-loss alert"
-                elif pnl >= POS_TAKE_PROFIT_U:
-                    tag = " 🎯达止盈提醒" if zh else " 🎯take-profit alert"
-                side = ("多" if zh else "L") if pos["side"] > 0 else ("空" if zh else "S")
-                segs.append(f"{n} {side} ({pnl:+.1f}U{tag})")
-            sep = " ｜ " if zh else " | "
-            out.append((f"• {label}：" if zh else f"• {label}: ") + sep.join(segs))
-        return out, total
+        return _acct_position_lines(self.pos, self.prices, zh, POS_STOP_LOSS_U, POS_TAKE_PROFIT_U)
 
     def news_alerts(self) -> None:
         """BTC/ETH 相关且严重度高或影响分≥30 的新资讯推送；首次运行只登记不推送。"""
@@ -1679,8 +1287,7 @@ class Engine:
 
     def stock_list(self) -> list[str]:
         """当前关注股票列表（用户可增删；空则回退默认种子）。"""
-        lst = (self.watch.get() or {}).get("list") or []
-        return [s for s in (x.strip().upper() for x in lst) if s] or list(STOCKS_SEED)
+        return _acct_normalize_stock_list((self.watch.get() or {}).get("list") or [], STOCKS_SEED)
 
     # ---------- 我的模拟账户（现货 + 合约，独立账户 / 逐仓 / 统一总资产） ----------
 
@@ -1691,75 +1298,8 @@ class Engine:
             return None
 
     def my_accounts(self) -> dict:
-        """我的模拟账户：现货（只做多）+ 合约（多空 / 逐仓）。
-
-        存储结构（my_positions.json）：
-          {spot:{principal,cash,fee,positions:[]}, futures:{...}, equity_history:[...]}
-        现货：cash↔币；权益 = cash + Σ qty*price。
-        合约（逐仓）：开仓冻结保证金(=名义/杠杆)+手续费；权益 = cash + Σ(保证金 + 未实现盈亏)。
-        总资产 = 现货权益 + 合约权益（统一钱包）。
-        返回：{spot:{...}, futures:{...}, wallet:{spot_eq,fut_eq,total,principal,...}, history:[...]}
-        """
-        data = self.mypos.get() or {}
-        hist = data.get("equity_history") or []
-        out = {"history": hist[-720:]}
-        wallet = {"principal": 0.0, "equity": 0.0, "pnl": 0.0, "pnl_pct": None}
-        for acct in ("spot", "futures"):
-            a = data.get(acct) or {}
-            principal = float(a.get("principal") or 0)
-            cash = float(a.get("cash") or 0)
-            fee = float(a.get("fee") if a.get("fee") is not None else 0.0005)
-            positions, pos_val, upnl, tot_margin = [], 0.0, 0.0, 0.0
-            for p in (a.get("positions") or []):
-                try:
-                    sym = str(p.get("sym", "")).upper()
-                    if sym not in ("BTC", "ETH"):
-                        continue
-                    side = 1 if int(p.get("side", 1)) >= 0 else -1
-                    qty = float(p.get("qty") or 0)
-                    entry = float(p.get("entry") or 0)
-                    lev = float(p.get("leverage") or 1)
-                    margin = float(p.get("margin") or 0)
-                    if qty <= 0 or entry <= 0:
-                        continue
-                except (TypeError, ValueError):
-                    continue
-                price = self._px(sym)
-                if acct == "spot":
-                    value = qty * price if price else qty * entry
-                    u = (price - entry) * qty if price else 0.0
-                    pos_val += value
-                    upnl += u
-                    positions.append({"id": p.get("id"), "sym": sym, "side": 1, "qty": qty, "entry": entry,
-                                      "price": price, "leverage": 1, "margin": value, "value": value,
-                                      "pnl": u, "pnl_pct": ((price / entry - 1) * 100 if price and entry else None),
-                                      "liq": None, "ts": p.get("ts", 0)})
-                else:
-                    margin = margin or (qty * entry / max(lev, 1))
-                    u = (price - entry) * qty * side if price else 0.0
-                    upnl += u
-                    tot_margin += margin
-                    liq = None
-                    if price and lev > 1:
-                        liq = entry * (1 - 1 / lev) if side > 0 else entry * (1 + 1 / lev)
-                    positions.append({"id": p.get("id"), "sym": sym, "side": side, "qty": qty, "entry": entry,
-                                      "price": price, "leverage": lev, "margin": margin, "value": qty * (price or entry),
-                                      "pnl": u, "pnl_pct": (u / margin * 100 if margin else None),
-                                      "liq": liq, "ts": p.get("ts", 0)})
-            if acct == "spot":
-                equity = cash + pos_val
-            else:
-                equity = cash + tot_margin + upnl
-            pnl = equity - principal
-            out[acct] = {"principal": principal, "cash": cash, "fee": fee, "equity": equity,
-                         "pnl": pnl, "pnl_pct": (pnl / principal * 100 if principal else None),
-                         "positions": positions, "upnl": upnl, "margin": tot_margin, "pos_value": pos_val}
-            wallet["principal"] += principal
-            wallet["equity"] += equity
-        wallet["pnl"] = wallet["equity"] - wallet["principal"]
-        wallet["pnl_pct"] = (wallet["pnl"] / wallet["principal"] * 100) if wallet["principal"] else None
-        out["wallet"] = wallet
-        return out
+        """委托 account.compute_accounts（阶段 1.3 抽取，纯计算）。"""
+        return _acct_compute_accounts(self.mypos.get() or {}, self._px)
 
     def account_trade(self, body: dict) -> dict:
         """现货/合约的买入卖出/开平仓。见 _account_apply 的口径说明。"""

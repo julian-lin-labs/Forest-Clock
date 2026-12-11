@@ -1,0 +1,643 @@
+"""看板前端页面（阶段 1 拆分 1.4a：从 dashboard_server.py 的 PAGE 原样抽取，内容不变）。"""
+from __future__ import annotations
+
+
+PAGE = r"""<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>森林时钟 模拟盘</title>
+<meta name="theme-color" content="#0b0e13"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Forest Clock">
+<meta name="apple-mobile-web-app-status-bar-style" content="default"><link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230f172a'/%3E%3Cpath d='M8 22V16M16 22V10M24 22V6' stroke='%232bc48f' stroke-width='4' stroke-linecap='round'/%3E%3C/svg%3E">
+<style>
+:root{--bg:#f6f8fb;--card:#fff;--fg:#0f1419;--mu:#667085;--bd:#e4e8ee;--up:#0a8f6a;--dn:#d6334a;--ac:#2962ff;--tag:#eef2f7;--sh:0 1px 2px rgba(16,24,40,.06)}
+@media(prefers-color-scheme:dark){:root{--bg:#0b0e13;--card:#131820;--fg:#e6e8eb;--mu:#8b95a3;--bd:#242b36;--up:#2bc48f;--dn:#f0586e;--ac:#5b8cff;--tag:#1c2330;--sh:none}}
+*{box-sizing:border-box}html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 -apple-system,"Segoe UI","PingFang SC","Noto Sans CJK SC",sans-serif;padding-bottom:70px}
+.up{color:var(--up)}.dn{color:var(--dn)}.mu{color:var(--mu)}b{font-weight:600}
+.hdr{position:sticky;top:0;z-index:5;background:var(--card);border-bottom:1px solid var(--bd);padding:8px 14px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.brand{font-weight:700;font-size:16px}.nav{display:flex;gap:4px}.nav a{padding:6px 12px;border-radius:8px;color:var(--mu);text-decoration:none;font-weight:600}.nav a.on{background:var(--tag);color:var(--fg)}
+.chips{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap}
+.chip{font-size:12px;padding:2px 9px;border-radius:12px;background:var(--tag);color:var(--mu);white-space:nowrap}.chip.ok{color:var(--up)}.chip.bad{color:var(--dn)}
+.wrap{max-width:1180px;margin:0 auto;padding:14px}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:14px;margin-bottom:14px;box-shadow:var(--sh)}
+.card h2{font-size:15px;margin:0 0 10px;display:flex;align-items:center;gap:8px}
+.seg{display:inline-flex;gap:6px;flex-wrap:wrap}.seg button{border:1px solid var(--bd);background:var(--card);color:var(--fg);border-radius:16px;padding:5px 13px;cursor:pointer;font-size:13px}.seg button.on{background:var(--fg);color:var(--bg);border-color:var(--fg)}
+.price{font-size:40px;font-weight:700;letter-spacing:-.5px;line-height:1.1}.sub{font-size:12.5px;color:var(--mu)}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 0}.sp{flex:1}
+canvas{width:100%;height:380px;display:block;touch-action:pan-y}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(92px,1fr));gap:2px;margin-top:6px}.stats div{padding:7px 4px;text-align:center}.stats b{display:block}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:14px}.three{display:grid;grid-template-columns:1.2fr 1fr;gap:14px}
+.pc .bd{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}.pc .big{font-size:26px;font-weight:800}.pc .lab{font-size:13px;color:var(--mu)}
+.bar{height:8px;background:var(--tag);border-radius:4px;position:relative;margin:8px 0}.bar i{position:absolute;top:0;bottom:0;border-radius:4px}.bar u{position:absolute;left:50%;top:-3px;bottom:-3px;border-left:1px dashed var(--mu)}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:3px 12px;font-size:13px}.kv span:nth-child(odd){color:var(--mu)}
+.pos{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}.p{border:1px solid var(--bd);border-radius:12px;padding:12px}
+.p h3{margin:0 0 6px;font-size:14px;display:flex;justify-content:space-between;align-items:center}
+.t{font-size:11px;padding:0 7px;border-radius:9px;background:var(--tag);margin-right:4px;white-space:nowrap}
+.news .it{padding:9px 0;border-top:1px solid var(--bd)}.news .it:first-child{border-top:0}.news a{color:var(--fg);text-decoration:none;font-weight:600}.news a:hover{text-decoration:underline}
+table{width:100%;border-collapse:collapse;font-size:12.5px}th,td{padding:5px 6px;text-align:right;border-top:1px solid var(--bd);white-space:nowrap}th:first-child,td:first-child{text-align:left}th{color:var(--mu);font-weight:600}
+.scroll{overflow-x:auto}
+.warn{background:#fff7e0;color:#7a5b00;border:1px solid #f1d98a;padding:7px 11px;border-radius:10px;margin:8px 0;font-size:13px}
+@media(prefers-color-scheme:dark){.warn{background:#2a2410;color:#e8cf7a;border-color:#4a3f17}}
+select,.btn{border:1px solid var(--bd);background:var(--card);color:var(--fg);border-radius:8px;padding:5px 9px;font:inherit}.btn{cursor:pointer;text-decoration:none;display:inline-block}
+.sg{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}.sc{border:1px solid var(--bd);border-radius:12px;padding:10px;cursor:pointer;background:var(--card)}.sc.on{border-color:var(--ac);box-shadow:0 0 0 1px var(--ac)}
+.sc b{font-size:15px}.sc svg{width:100%;height:34px;display:block;margin-top:4px}
+.bnav{display:none}
+.inp{border:1px solid var(--bd);background:var(--card);color:var(--fg);border-radius:8px;padding:6px 9px;font:inherit;min-width:0}
+#tSym,#tSide{border:1px solid var(--bd);background:var(--card);color:var(--fg);border-radius:8px;padding:6px 9px;font:inherit}
+#tQty{flex:1 1 90px;min-width:80px}
+#eqcv{width:100%;display:block}
+@media(max-width:820px){
+ .pos .kv{grid-template-columns:auto 1fr}.p{padding:10px}
+ .card{padding:12px}}
+table td,table th{padding:6px 7px}
+.sres{margin:8px 0}.sres .r{display:flex;gap:8px;align-items:baseline;padding:5px 0;border-top:1px solid var(--bd);font-size:13px}
+.sres .r:first-child{border-top:0}.sres .r b{min-width:56px}.sres .r .sp{flex:1}
+.view{display:none}.view.on{display:block}
+@media(max-width:820px){.two,.three{grid-template-columns:1fr}.price{font-size:32px}canvas{height:300px}.nav{display:none}.wrap{padding:10px}.hdr{padding:8px 10px}
+ .bnav{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:6;background:var(--card);border-top:1px solid var(--bd);padding-bottom:env(safe-area-inset-bottom)}
+ .bnav a{flex:1;text-align:center;padding:10px 0 8px;color:var(--mu);text-decoration:none;font-size:12px;font-weight:600}.bnav a.on{color:var(--ac)}.bnav a i{display:block;font-style:normal;font-size:18px;line-height:1.1}}
+</style></head><body>
+<div class="hdr"><span class="brand">Forest Clock · 森林时钟</span>
+ <div class="nav" id="nav"></div>
+ <div class="chips"><button class="btn" id="refresh" title="手动拉取最新行情/巨鲸/链上数据">⟳ 刷新</button><span class="chip" id="cPhase">启动中</span><span class="chip" id="cTg"></span><span class="chip" id="cAcc" style="cursor:pointer" title="点击测试连接">连接…</span></div></div>
+<div class="wrap">
+<div class="warn" id="warn" style="display:none"></div>
+
+<div class="view" id="v-market">
+ <div class="card" style="padding-bottom:8px">
+  <div class="row" style="margin-top:0"><div class="seg" id="mtop"></div><span class="sp"></span><span class="sub" id="asof"></span></div>
+ </div>
+ <div id="mkt-coin" style="display:none">
+  <div class="card">
+   <div class="sub" id="pair"></div>
+   <div><span class="price" id="px">—</span> <span class="sub">USDT</span> <b id="chg"></b></div>
+   <div class="row"><div class="seg" id="rng"></div><span class="sp"></span><div class="seg" id="sty"></div></div>
+   <div class="row" style="margin-top:0"><span class="sub">预测线：</span><div class="seg" id="fcs"></div><span class="sp"></span><div class="seg" id="mks"></div></div>
+   <canvas id="cv"></canvas>
+   <div class="sub" id="note"></div>
+   <div class="stats" id="stats"></div>
+  </div>
+  <div class="two" id="pcards"></div>
+ </div>
+ <div id="mkt-stock" style="display:none">
+  <div class="card"><h2>股票 <span class="sub">雅虎财经公开行情，仅看 K 线（美股交易时段外图是静止的）</span></h2>
+   <div class="row" style="margin-top:0"><input id="sq" class="inp" placeholder="搜索代码或名称，如 NVDA / 特斯拉" autocomplete="off">
+    <button class="btn" id="sgo">搜索</button><span class="sp"></span><span class="sub" id="smk"></span></div>
+   <div id="sres" class="sres"></div>
+   <div class="sg" id="sg"></div></div>
+  <div class="card">
+   <div><b id="snm" style="font-size:22px">—</b> <span class="price" id="spx" style="font-size:30px">—</span> <b id="schg"></b>
+    <button class="btn" id="sdel" style="margin-left:8px">移除关注</button></div>
+   <div class="row"><div class="seg" id="srng"></div><span class="sp"></span><div class="seg" id="ssty"></div></div>
+   <canvas id="cv2"></canvas>
+  </div>
+ </div>
+ <div class="card"><h2>📡 监控（链上地址 / 巨鲸）<span class="sub" id="monsum"></span></h2>
+  <div class="seg" id="montab" style="margin-bottom:8px"></div>
+
+  <!-- 地址搜索 + 关注管理 -->
+  <div class="card" style="margin-top:8px">
+   <div class="row" style="margin-bottom:6px">
+    <input id="waddr" class="inp" placeholder="输入 Hyperliquid 地址（0x 开头）" autocomplete="off">
+    <input id="wlabel" class="inp" placeholder="标签（可选）" autocomplete="off">
+    <button class="btn" id="wadd">关注</button>
+    <span class="sp"></span><span class="sub" id="wmsg" style="color:var(--dn)"></span>
+   </div>
+   <div class="sub" style="margin-bottom:4px">已关注地址（点地址可查看持仓卡片；门槛/通知/汇报可在右侧操作栏修改）</div>
+   <div class="scroll" style="max-height:220px"><table id="wlist"></table></div>
+  </div>
+
+  <div id="mon-whale">
+   <div class="sub" id="whsum" style="margin-bottom:4px;"></div>
+   <div class="scroll"><table id="wpos"></table></div>
+   <div class="sub" id="wtl"></div>
+  </div>
+
+  <div id="mon-chain" style="display:none">
+   <div class="sub" id="chsum" style="margin-bottom:4px;"></div>
+   <div class="scroll"><table id="chpnl"></table></div>
+   <div class="sub" style="margin:8px 0 4px;">最近变动</div>
+   <div class="scroll" style="max-height:260px;"><table id="chtx"></table></div>
+   <div class="sub" id="chrl"></div>
+  </div>
+ </div>
+</div>
+
+<div class="view" id="v-pos">
+ <div class="card"><h2>💼 我的模拟账户<span class="sub">现货 + 合约（独立账户 / 逐仓），统一总资产</span></h2>
+  <div class="kv" id="wallet"></div>
+  <div class="seg" id="accttab" style="margin:10px 0"></div>
+  <div id="acct-body"></div>
+  <div class="sub" style="margin:6px 0 2px">总资产曲线（后台每分钟记录）</div>
+  <canvas id="eqcv" style="height:180px"></canvas>
+  <div class="sub" id="myerr" style="color:var(--dn)"></div></div>
+ <div class="card"><h2>总览</h2><div class="kv" id="psum"></div></div>
+ <div class="card"><h2>软件模拟仓（4 笔：BTC/ETH × 短线/长线，各本金 10,000 USDT，仅模拟）</h2>
+  <div class="seg" id="ptab" style="margin-bottom:10px"></div>
+  <div class="pos" id="pos"></div></div>
+ <div class="card"><button class="btn" id="histtoggle">📜 显示预测历史与回测</button>
+  <span class="sub">（点开才加载，默认隐藏）</span></div>
+ <div id="histwrap" style="display:none">
+  <div class="card"><h2>历史判断存档</h2>
+   <div class="sub" style="margin-bottom:8px">每次预测、到期后的实际结果、对错都会永久存进本机数据库（history.db），可导出 CSV 做后续分析。</div>
+   <div class="row"><select id="hk"></select><select id="hs"><option value="all">全部状态</option><option value="resolved">已核对</option><option value="open">待核对</option></select>
+    <select id="hh"><option value="all">对错不限</option><option value="1">只看判断对的</option><option value="0">只看判断错的</option></select>
+    <span class="sp"></span><a class="btn" href="/api/export?table=predictions">导出预测 CSV</a><a class="btn" href="/api/export?table=trades">导出交易 CSV</a><a class="btn" href="/api/export?table=equity">导出权益 CSV</a></div>
+   <div class="scroll"><table id="hsum"></table></div><div class="sub" id="hwf" style="margin-top:6px"></div>
+  </div>
+  <div class="two"><div class="card"><h2>滚动命中率（最近 100 条）<span class="sub" id="hrk"></span></h2><canvas id="cvr" style="height:200px"></canvas></div>
+   <div class="card"><h2>四个仓位权益曲线</h2><canvas id="cve" style="height:200px"></canvas><div class="sub" id="hleg"></div></div></div>
+  <div class="card"><h2>校准：预测概率 vs 实际上涨比例 <span class="sub" id="hck"></span></h2><div class="scroll"><table id="hcal"></table></div></div>
+  <div class="card"><h2>判断记录</h2><div class="scroll"><table id="hp"></table></div><div class="row"><button class="btn" id="more">加载更多</button></div></div>
+ </div>
+ <div class="card"><h2>最近成交<span class="sub" id="trsum"></span></h2><div class="scroll"><table id="trades"></table></div>
+  <div class="row" style="margin-bottom:0"><button class="btn" id="trmore">显示全部</button></div></div>
+</div>
+
+<div class="view" id="v-news">
+ <div class="card news"><h2>金融资讯 <span class="seg" id="nf"></span></h2><div id="hl"></div><div id="news"></div><div class="sub" id="src"></div></div>
+</div>
+</div>
+<div class="bnav" id="bnav"></div>
+
+<script nonce="__NONCE__">
+const $=s=>document.querySelector(s);
+const h=(t,a={},...c)=>{const e=document.createElement(t);for(const[k,v]of Object.entries(a)){if(k==='class')e.className=v;else if(k==='style')e.style.cssText=v;else if(k.startsWith('on')&&typeof v==='function')e.addEventListener(k.slice(2),v);else e.setAttribute(k,v)}for(const x of c.flat()){if(x==null)continue;e.append(x.nodeType?x:document.createTextNode(String(x)))}return e};
+const fmt=(x,d=2)=>x==null||!isFinite(x)?'—':Number(x).toLocaleString('en-US',{minimumFractionDigits:d,maximumFractionDigits:d});
+const sg=(x,d=2)=>{if(x==null||!isFinite(x))return '—';const v=Math.round(x*10**d)/10**d||0;return (v>=0?'+':'')+fmt(v,d)};
+const pc=(x,d=2)=>x==null||!isFinite(x)?'—':(Math.abs(x)>=1000?sg(x/1000,2)+'K':sg(x,d))+'%';
+const cls=x=>x>=0?'up':'dn';
+const tm=(t,withDate)=>{const d=new Date(t),p=n=>String(n).padStart(2,'0');return (withDate?p(d.getMonth()+1)+'-'+p(d.getDate())+' ':'')+p(d.getHours())+':'+p(d.getMinutes())};
+const api=async u=>{const r=await fetch(u);const j=await r.json();if(!r.ok)throw new Error(j.error||r.status);return j};
+const S={state:null,sym:'BTCUSDT',hist:{k:'all',off:0},sig:{},mtop:'BTCUSDT',mon:'whale',posTab:'all',hist:false,acctAcct:'spot',acctSig:null,whaleExpanded:{},whaleRedraw:{},whaleSel:null,whaleEdit:null,whaleEditLabel:null};
+const sig=(k,o)=>{const s=JSON.stringify(o);if(S.sig[k]===s)return false;S.sig[k]=s;return true};
+const NAME={BTCUSDT:'Bitcoin',ETHUSDT:'Ethereum'},SHORT={BTCUSDT:'BTC',ETHUSDT:'ETH'};
+const HZN={short:'未来1小时',long:'未来15天'},KEYN={BTC_short:'BTC 短线',ETH_short:'ETH 短线',BTC_long:'BTC 长线',ETH_long:'ETH 长线'};
+const DIR={1:'看多 ▲',[-1]:'看空 ▼',0:'观望'};const dcol=d=>d>0?'up':d<0?'dn':'mu';
+function seg(box,items,cur,fn){box.replaceChildren(...items.map(([k,l])=>{const b=h('button',{class:k===cur?'on':''},l);b.onclick=()=>fn(k);return b}))}
+
+/* ---------- 图表（面积/蜡烛；加密货币按时间轴并画预测扇形；股票按序号轴） ---------- */
+class Chart{
+ constructor(cv,o){this.cv=cv;this.o=o;Object.assign(this,{bars:[],hover:-1,style:'area',range:o.range,sym:o.sym,prev:null,ims:60000,limit:100,fc:'auto',showMarks:false,marks:[],err:'',d0:0,d1:1,cw:1});
+  cv.addEventListener('mousemove',e=>this.setHover(e.clientX));cv.addEventListener('mouseleave',()=>{this.hover=-1;this.draw()});
+  cv.addEventListener('touchmove',e=>this.setHover(e.touches[0].clientX),{passive:true})}
+ setHover(cx){if(!this.bars.length)return;const r=this.cv.getBoundingClientRect(),f=(cx-r.left)/this.cw;
+  if(this.o.mode==='index')this.hover=Math.floor(f*this.bars.length);
+  else{const t=this.d0+f*(this.d1-this.d0);let b=-1,bd=1e18;this.bars.forEach((x,i)=>{const d=Math.abs(x[0]+this.ims/2-t);if(d<bd){bd=d;b=i}});this.hover=bd<this.ims*1.5?b:-1}this.draw()}
+ async load(){try{const r=await api(this.o.url(this,0));Object.assign(this,{bars:r.bars,ims:r.ims,prev:r.prev_close,limit:r.limit,err:''})}catch(e){this.err='K 线加载失败：'+e.message}this.draw();if(this.showMarks)this.loadMarks()}
+ async tail(){if(!this.bars.length)return;try{const r=await api(this.o.url(this,3));for(const b of r.bars){const L=this.bars[this.bars.length-1];if(b[0]===L[0])this.bars[this.bars.length-1]=b;else if(b[0]>L[0])this.bars.push(b);else{const i=this.bars.findIndex(z=>z[0]===b[0]);if(i>=0)this.bars[i]=b}}
+  while(this.bars.length>this.limit&&this.o.mode==='time')this.bars.shift();if(r.prev_close)this.prev=r.prev_close;this.draw()}catch(e){}}
+ hz(){return this.fc==='auto'?(['1h','24h','1w'].includes(this.range)?'short':'long'):this.fc}
+ async loadMarks(){if(this.o.mode!=='time'||!this.showMarks||!this.bars.length)return;try{this.marks=await api(`/api/hist/marks?k=${SHORT[this.sym]}_${this.hz()}&since=${this.bars[0][0]}`)}catch(e){this.marks=[]}this.draw()}
+ cone(){const st=S.state;this.note='';if(this.o.mode!=='time'||this.fc==='off'||!st||!this.bars.length)return null;
+  const v=st.preds[SHORT[this.sym]+'_'+this.hz()];if(!v||v.p==null)return null;
+  if(v.H>(this.bars[this.bars.length-1][6]-this.bars[0][0])*1.2){this.note=(this.hz()==='long'?'15天':'1小时')+'预测在当前区间放不下，请切换区间（15天预测请选 1个月/3个月/1年）';return null}
+  const p0=v.price0;return {t:v.t,H:v.H,p0,mu:v.mu,sig:v.sig,dir:v.dir,p:v.p,lo:p0*(1+v.q10),hi:p0*(1+v.q90),lab:HZN[this.hz()],cred:v.cred}}
+ draw(){const cv=this.cv,ctx=cv.getContext('2d'),dpr=window.devicePixelRatio||1,W=cv.clientWidth,H=cv.clientHeight;
+  cv.width=W*dpr;cv.height=H*dpr;ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,W,H);
+  const B=this.bars,st=getComputedStyle(document.documentElement),C=n=>st.getPropertyValue(n).trim(),UP=C('--up'),DN=C('--dn'),MU=C('--mu'),BD=C('--bd'),FG=C('--fg'),CARD=C('--card');
+  ctx.font='11px -apple-system,sans-serif';if(!B.length){ctx.fillStyle=MU;ctx.fillText(this.err||'加载中…',16,28);return}
+  const cd=this.style==='candle',idx=this.o.mode==='index',pR=62,pB=22,pT=10,vH=cd?40:0,cw=W-pR,ch=H-pB-pT-vH,N=B.length;this.cw=cw;
+  const cone=this.cone(),d0=B[0][0];let d1=B[N-1][6]+1;if(cone)d1=Math.max(d1,cone.t+cone.H);this.d0=d0;this.d1=d1;
+  const xi=i=>idx?(i+.5)/N*cw:(B[i][0]+this.ims/2-d0)/(d1-d0)*cw,xt=t=>(t-d0)/(d1-d0)*cw;
+  let lo=Infinity,hi=-Infinity;for(const b of B){lo=Math.min(lo,cd?b[3]:b[4]);hi=Math.max(hi,cd?b[2]:b[4])}
+  if(this.prev){lo=Math.min(lo,this.prev);hi=Math.max(hi,this.prev)}if(cone){lo=Math.min(lo,cone.lo);hi=Math.max(hi,cone.hi)}
+  const pad=(hi-lo)*.06||hi*.001;lo-=pad;hi+=pad;const Y=v=>pT+(hi-v)/(hi-lo)*ch;
+  ctx.lineWidth=1;ctx.strokeStyle=BD;ctx.fillStyle=MU;const dp=hi<100?3:hi<1000?2:0;
+  for(let k=0;k<=5;k++){const v=lo+(hi-lo)*k/5,y=Y(v);ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(cw,y);ctx.stroke();ctx.fillText(fmt(v,dp),cw+6,y+4)}
+  const small=this.ims<86400000,wd=!small||this.ims>=3600000||(idx&&this.range!=='1d');for(let k=0;k<6;k++){const i=Math.min(N-1,Math.floor((k+.5)*N/6));ctx.fillText(tm(B[i][0],wd),Math.max(0,xi(i)-(wd?22:16)),H-6)}
+  const last=B[N-1][4],base=this.prev??B[0][1],col=last>=base?UP:DN,bw=Math.max(1,(idx?cw/N:this.ims/(d1-d0)*cw)*.7);
+  if(cd){const mv=Math.max(...B.map(b=>b[5]))||1;B.forEach((b,i)=>{const c=b[4]>=b[1]?UP:DN,x=xi(i);ctx.strokeStyle=ctx.fillStyle=c;ctx.beginPath();ctx.moveTo(x,Y(b[2]));ctx.lineTo(x,Y(b[3]));ctx.stroke();
+   const y1=Y(b[1]),y2=Y(b[4]);ctx.fillRect(x-bw/2,Math.min(y1,y2),bw,Math.max(1,Math.abs(y2-y1)));ctx.globalAlpha=.3;ctx.fillRect(x-bw/2,H-pB-b[5]/mv*vH,bw,b[5]/mv*vH);ctx.globalAlpha=1})}
+  else{const g=ctx.createLinearGradient(0,pT,0,pT+ch);g.addColorStop(0,col+'55');g.addColorStop(1,col+'00');ctx.beginPath();B.forEach((b,i)=>i?ctx.lineTo(xi(i),Y(b[4])):ctx.moveTo(xi(i),Y(b[4])));
+   ctx.strokeStyle=col;ctx.lineWidth=1.7;ctx.stroke();ctx.lineTo(xi(N-1),pT+ch);ctx.lineTo(xi(0),pT+ch);ctx.closePath();ctx.fillStyle=g;ctx.fill()}
+  if(this.prev){const y=Y(this.prev);ctx.setLineDash([2,3]);ctx.strokeStyle=MU;ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(cw,y);ctx.stroke();ctx.setLineDash([]);
+   ctx.fillStyle=MU;ctx.fillRect(cw+1,y-9,pR-2,18);ctx.fillStyle='#fff';ctx.fillText(fmt(this.prev,dp),cw+5,y+4)}
+  if(this.showMarks&&!idx)for(const m of this.marks){const x=xt(m.t),y=Y(m.price);if(x<0||x>cw)continue;ctx.fillStyle=!m.resolved?MU:m.hit?UP:DN;ctx.beginPath();
+   if(m.d>0){ctx.moveTo(x,y-7);ctx.lineTo(x-3.5,y-1);ctx.lineTo(x+3.5,y-1)}else{ctx.moveTo(x,y+7);ctx.lineTo(x-3.5,y+1);ctx.lineTo(x+3.5,y+1)}ctx.closePath();ctx.fill()}
+  if(cone){const cc=cone.dir>0?UP:cone.dir<0?DN:MU,x0=xt(cone.t),pts=[];for(let u=0;u<=1.001;u+=.05){pts.push([u,cone.p0*(1+cone.mu*u),cone.p0*(1+cone.mu*u+1.2816*cone.sig*Math.sqrt(u)),cone.p0*(1+cone.mu*u-1.2816*cone.sig*Math.sqrt(u))])}
+   const X=u=>xt(cone.t+u*cone.H);ctx.beginPath();pts.forEach(q=>ctx.lineTo(X(q[0]),Y(q[2])));[...pts].reverse().forEach(q=>ctx.lineTo(X(q[0]),Y(q[3])));ctx.closePath();ctx.globalAlpha=.2;ctx.fillStyle=cc;ctx.fill();ctx.globalAlpha=1;
+   ctx.strokeStyle=cc;ctx.lineWidth=1.5;ctx.setLineDash([5,3]);ctx.beginPath();pts.forEach((q,i)=>i?ctx.lineTo(X(q[0]),Y(q[1])):ctx.moveTo(X(q[0]),Y(q[1])));ctx.stroke();ctx.setLineDash([]);
+   ctx.beginPath();ctx.arc(x0,Y(cone.p0),3.5,0,7);ctx.fillStyle=cc;ctx.fill();
+   const L=[`${cone.lab}：${DIR[cone.dir]} ${fmt(Math.max(cone.p,1-cone.p)*100,0)}%`,`预期 ${sg(cone.mu*100,2)}%  区间 ${sg((cone.lo/cone.p0-1)*100,1)}~${sg((cone.hi/cone.p0-1)*100,1)}%`],bw2=Math.max(...L.map(s=>ctx.measureText(s).width))+14;
+   let bx=Math.min(cw-bw2-4,Math.max(4,xt(cone.t+cone.H)-bw2)),by=Y(cone.hi)-44;if(by<pT+2)by=Y(cone.lo)+8;ctx.fillStyle=CARD;ctx.globalAlpha=.92;ctx.fillRect(bx,by,bw2,38);ctx.globalAlpha=1;ctx.strokeStyle=cc;ctx.lineWidth=1;ctx.strokeRect(bx,by,bw2,38);
+   ctx.fillStyle=cc;ctx.font='bold 12px -apple-system,sans-serif';ctx.fillText(L[0],bx+7,by+16);ctx.font='11px -apple-system,sans-serif';ctx.fillStyle=FG;ctx.fillText(L[1],bx+7,by+31)}
+  const yl=Y(last);ctx.fillStyle=col;ctx.fillRect(cw+1,yl-9,pR-2,18);ctx.fillStyle='#fff';ctx.fillText(fmt(last,hi<100?3:2),cw+4,yl+4);
+  if(this.hover>=0&&this.hover<N){const b=B[this.hover],x=xi(this.hover);ctx.strokeStyle=MU;ctx.setLineDash([3,3]);ctx.beginPath();ctx.moveTo(x,pT);ctx.lineTo(x,pT+ch);ctx.stroke();ctx.setLineDash([]);
+   ctx.fillStyle=FG;ctx.fillText(new Date(b[0]).toLocaleString()+'  开 '+fmt(b[1],dp<2?2:dp)+' 高 '+fmt(b[2],dp<2?2:dp)+' 低 '+fmt(b[3],dp<2?2:dp)+' 收 '+fmt(b[4],dp<2?2:dp)+' 量 '+fmt(b[5],1),8,pT+10)}
+  $('#note')&&this.o.mode==='time'&&($('#note').textContent=this.note||'')}}
+const RNG=[['1h','1小时'],['24h','24小时'],['1w','1周'],['1m','1个月'],['3m','3个月'],['1y','1年']];
+const SRNG=[['1d','1天'],['5d','5天'],['1mo','1月'],['3mo','3月'],['1y','1年'],['5y','5年']];
+const mc=new Chart($('#cv'),{mode:'time',sym:'BTCUSDT',range:'24h',url:(c,t)=>`/api/klines?symbol=${c.sym}&range=${c.range}${t?'&tail='+t:''}`});
+const sc=new Chart($('#cv2'),{mode:'index',sym:'NVDA',range:'1d',url:(c,t)=>`/api/sklines?symbol=${c.sym}&range=${c.range}${t?'&tail='+t:''}`});
+
+/* ---------- 导航 ---------- */
+const VIEWS=[['market','行情','📈'],['pos','仓位','💼'],['news','新闻','📰']];
+function nav(){const cur=(location.hash||'#market').slice(1);const v=['market','pos','news'].includes(cur)?cur:'market';
+ ['market','pos','news'].forEach(x=>$('#v-'+x).classList.toggle('on',x===v));
+ $('#nav').replaceChildren(...VIEWS.map(x=>h('a',{href:'#'+x[0],class:x[0]===v?'on':''},x[1])));
+ $('#bnav').replaceChildren(...VIEWS.map(x=>h('a',{href:'#'+x[0],class:x[0]===v?'on':''},h('i',{},x[2]),x[1])));
+ if(v==='market'){setTimeout(()=>{mc.draw();if(S.mtop==='stock')sc.draw()},0)}}
+window.addEventListener('hashchange',nav);
+
+/* ---------- 行情页 ---------- */
+function ctlTop(){seg($('#mtop'),[['BTCUSDT','BTC'],['ETHUSDT','ETH'],['stock','股票']],S.mtop,k=>{
+ S.mtop=k;
+ if(k==='BTCUSDT'||k==='ETHUSDT'){S.sym=k;mc.sym=k;mc.load();loadStats()}
+ $('#mkt-coin').style.display=(k==='stock')?'none':'block';
+ $('#mkt-stock').style.display=(k==='stock')?'block':'none';
+ ctlTop();renderMarket();
+ if(k==='stock'){renderStocks(true);setTimeout(()=>sc.draw(),50)}else{setTimeout(()=>mc.draw(),50)}})}
+function ctlMon(){seg($('#montab'),[['whale','🐋 巨鲸'],['chain','🔗 链上地址']],S.mon,k=>{S.mon=k;
+ $('#mon-whale').style.display=k==='whale'?'block':'none';$('#mon-chain').style.display=k==='chain'?'block':'none';ctlMon()})}
+function ctlMarket(){
+ seg($('#rng'),RNG,mc.range,k=>{mc.range=k;ctlMarket();mc.load()});seg($('#sty'),[['area','面积'],['candle','K线']],mc.style,k=>{mc.style=k;ctlMarket();mc.draw()});
+ seg($('#fcs'),[['auto','自动'],['short','1小时'],['long','15天'],['off','关闭']],mc.fc,k=>{mc.fc=k;ctlMarket();mc.loadMarks();mc.draw()});
+ seg($('#mks'),[['on',mc.showMarks?'✓ 显示历史判断':'显示历史判断']],mc.showMarks?'on':'',()=>{mc.showMarks=!mc.showMarks;ctlMarket();mc.loadMarks();mc.draw()})}
+async function loadStats(){try{const r=await api('/api/stats?symbol='+S.sym);$('#stats').replaceChildren(...r.rows.map(x=>h('div',{},h('span',{class:'mu'},x.label),h('b',{class:x.pct==null?'mu':cls(x.pct)},pc(x.pct)))))}catch(e){}}
+function credChip(c){return h('span',{class:'chip '+(c.level==='high'?'ok':c.level==='low'?'bad':'')},'可信度 '+c.text)}
+function renderCards(){const st=S.state;if(!st)return;if(!sig('cards'+S.sym,[st.preds,S.sym]))return;const root=$('#pcards');
+ root.replaceChildren(...['short','long'].map(hz=>{const k=SHORT[S.sym]+'_'+hz,v=st.preds[k];
+  if(!v||v.p==null)return h('div',{class:'card pc'},h('h2',{},HZN[hz]+' 预测'),h('div',{class:'sub'},'预测暂不可用（等待数据或历史不足）'));
+  const pu=v.p,l=Math.min(pu,.5)*100,w=Math.abs(pu-.5)*100,top=v.dir>0||(v.dir===0&&pu>=.5);
+  return h('div',{class:'card pc'},h('h2',{},HZN[hz]+' 预测',h('span',{class:'sub'},'截至 '+tm(v.ts)+'，每 '+Math.round(st.config.cycle/60)+' 分钟刷新')),
+   h('div',{class:'bd'},h('span',{class:'big '+dcol(v.dir)},DIR[v.dir]),h('span',{class:'lab'},(top?'上涨':'下跌')+'概率 '+fmt(Math.max(pu,1-pu)*100,1)+'%'+(v.dir===0?'（未达开仓阈值，视为观望）':''))),
+   h('div',{class:'bar'},h('u'),h('i',{style:`left:${l}%;width:${w}%;background:${pu>=.5?'var(--up)':'var(--dn)'}`})),
+   h('div',{class:'kv'},h('span',{},'预期涨跌'),h('b',{class:cls(v.mu)},sg(v.mu*100,3)+'%'),h('span',{},'80%区间'),h('span',{},sg(v.q10*100,2)+'% ~ '+sg(v.q90*100,2)+'%（'+fmt(v.price0*(1+v.q10),v.price0<100?3:0)+' ~ '+fmt(v.price0*(1+v.q90),v.price0<100?3:0)+'）'),
+    h('span',{},'预测起点'),h('span',{},fmt(v.price0,v.price0<100?3:2)+' @ '+tm(v.t)),h('span',{},'到期核对'),h('span',{},tm(v.m,true)),
+    h('span',{},'波动估计'),h('span',{},'σ '+fmt(v.sig*100,2)+'%（HAR 与 EWMA 各半）')),
+   h('div',{style:'margin:8px 0'},credChip(v.cred),' ',h('span',{class:'chip'},'实时核对 '+(v.live.n?fmt(v.live.hit*100,0)+'%（n='+v.live.n+'，有效≈'+fmt(v.live.neff,0)+'）':'暂无'))),
+   h('div',{class:'sub'},'子模型：'+v.members.map(m=>`${m.name} ${fmt(m.p*100,0)}%（权重 ${fmt(m.w*100,0)}%）`).join('；')),
+   h('div',{class:'sub'},'历史滚动回测（样本外）：'+(v.oos.n?`命中 ${fmt(v.oos.hit*100,1)}%，95%区间 ${fmt(v.oos.lo*100,0)}–${fmt(v.oos.hi*100,0)}%，n=${v.oos.n}（有效独立样本≈${fmt(v.oos.neff,0)}），Brier技能 ${v.oos.bss==null?'—':sg(v.oos.bss,3)}`:'—')))}))}
+function renderNews(){const st=S.state;if(!st)return;const f=S.nf||'all';const hasStk=(st.news.stock_items||[]).length>0;
+ const opts=[['all','全部'],['BTC','BTC'],['ETH','ETH'],['股票','关注股']];
+ if(!sig('news',[st.news.items,f,hasStk]))return;seg($('#nf'),opts,f,k=>{S.nf=k;renderNews()});
+ $('#hl').replaceChildren(h('div',{style:'margin-bottom:6px'},h('b',{},'要点 Highlights'),...st.news.highlights.map(i=>h('div',{},'· '+i.title))));
+ let items,empty;
+ if(f==='股票'){
+  items=(st.news.stock_items||[]).map(i=>({ts:i.ts,title:i.title,link:i.link,tags:['关注股'].concat(i.sym?[i.sym]:[]),sub:(i.publisher||'')}));
+  empty='暂无关注股新闻（到「行情 → 股票」添加关注后，这里会出现相关新闻）';
+ }else{
+  items=st.news.items.filter(i=>f==='all'||i.tags.includes(f)).map(i=>({ts:i.ts,title:i.title,link:i.link,tags:i.tags,sev:i.sev,impact:i.impact,src:i.src,n:i.n}));
+  empty='暂无新闻';
+ }
+ if(!items.length){$('#news').replaceChildren(h('div',{class:'sub'},empty))}
+ else $('#news').replaceChildren(...items.map(i=>h('div',{class:'it'},h('div',{},
+  h('span',{class:'t'},tm(i.ts*1000,true)),
+  i.sev?h('span',{class:'t'},'严重度 '+i.sev):null,
+  i.impact!=null?h('span',{class:'t '+cls(i.impact)},'影响分 '+sg(i.impact,0)):null,
+  ...(i.tags||[]).map(t=>h('span',{class:'t'},t))),
+  h('a',{href:i.link,target:'_blank',rel:'noopener noreferrer'},i.title),
+  h('div',{class:'sub'},i.src?(i.src.join(' · ')+(i.n>1?'（'+i.n+' 源）':'')):(i.sub||'')))));
+ $('#src').textContent='来源：'+Object.entries(st.news.sources).map(([k,v])=>k+(v.ok?'✓':'✗')).join(' ')+'　加密资讯影响分为关键词启发式估计，非投资建议'}
+function renderMarket(){const st=S.state;if(!st)return;$('#pair').textContent=NAME[S.sym]+' · '+S.sym+' · Binance 公开行情（仅模拟）';
+ const p=st.prices[S.sym];if(p){$('#px').textContent=fmt(p.price,p.price<100?3:2);const c=$('#chg');c.className=cls(p.chg);c.textContent=sg(p.chg)+'  '+sg(p.chg_pct)+'%  24h'}
+ const o=-new Date().getTimezoneOffset()/60;$('#asof').textContent='As of today at '+tm(Date.now())+' GMT'+(o>=0?'+':'')+o;renderCards();if(S.mtop!=='stock')mc.draw();if(S.mtop==='stock')renderStocks()}
+
+/* ---------- 仓位页 ---------- */
+function countdown(ms){if(!ms)return '—';const s=Math.max(0,(ms-Date.now())/1000),d=Math.floor(s/86400),hh=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);return d?d+'天'+hh+'时':hh?hh+'时'+m+'分':m+'分'}
+const WHALE_COLLAPSE = 5;   // 巨鲸持仓表默认显示条数，超出折叠
+function renderWhaleBox(w, box, sum, tl, title, expandKey){
+ if(!w.ok){sum.textContent=title+'：数据获取中…';box.replaceChildren();tl.textContent='';return}
+ if(!(w.positions||[]).length){sum.textContent='🐋 '+title+' · 账户价值 $'+fmt(w.account_value,0)+' · 更新 '+tm((w.ts||0)*1000);box.replaceChildren(h('tr',{},h('td',{class:'sub',colspan:'7'},'该地址当前无持仓')));tl.textContent='';return}
+ sum.textContent='🐋 '+title+' · 账户价值 $'+fmt(w.account_value,0)+' · 保证金 $'+fmt(w.margin_used,0)+' · 更新 '+tm((w.ts||0)*1000);
+ const all=(w.positions||[]).slice().sort((a,b)=>(b.notional||0)-(a.notional||0));
+ const expanded=!!S.whaleExpanded[expandKey];
+ const list=expanded?all:all.slice(0,WHALE_COLLAPSE);
+ const rows=[h('tr',{},h('th',{},'币种'),h('th',{},'方向'),h('th',{},'杠杆'),h('th',{},'仓位规模'),h('th',{},'开仓/均价'),h('th',{},'开仓时间'),h('th',{},'浮盈'))];
+ list.forEach(p=>{const px=p.open_avg_px||p.entry_px;rows.push(h('tr',{},
+   h('td',{},h('b',{},p.coin)),h('td',{class:p.side==='多'?'up':'dn'},p.side),h('td',{},(p.leverage||'-')+'x'),
+   h('td',{},fmt(Math.abs(p.szi),4)+' ≈$'+fmt(p.notional,0)),h('td',{},fmt(px)),
+   h('td',{class:'sub'},p.open_ms?tm(p.open_ms):'—'),h('td',{class:p.upnl>=0?'up':'dn'},sg(p.upnl)+'$')))});
+ box.replaceChildren(...rows);
+ if(all.length>WHALE_COLLAPSE){
+   const tlEl=$('#'+expandKey+'tl'), card=tlEl.closest('.card');
+   const kls='.whale-more-'+expandKey;
+   card.querySelectorAll(kls).forEach(b=>b.remove());
+   const btn=h('button',{class:'btn whale-more-'+expandKey,style:'margin-top:6px',onclick:()=>{S.whaleExpanded[expandKey]=!S.whaleExpanded[expandKey];S.whaleRedraw[expandKey]()}},
+     expanded?'收起（仅显示前 '+WHALE_COLLAPSE+' 条）':'显示全部（'+all.length+' 条）');
+   tlEl.before(btn);
+ }
+ tl.textContent='持仓异动（新开/平仓/方向反转/增减仓）实时推送到电报与邮件。';
+}
+function renderWhaleAddr(addr, expandKey){
+ const st=S.state;if(!st)return;
+ const wl=(st.whale||{}),addrs=wl.addrs||[],snaps=wl.snaps||{};
+ const cfg=addrs.find(a=>a.address===addr);
+ if(!cfg){return}
+ const snap=snaps[addr]||{ok:false,positions:[],ts:0};
+ const box=$('#wpos'),sum=$('#whsum'),tl=$('#wtl');
+ if(!snap.ok){sum.textContent=cfg.label+'：数据获取中…';box.replaceChildren();tl.textContent='';return}
+ if(!(snap.positions||[]).length){sum.textContent='🐋 '+cfg.label+' · 账户价值 $'+fmt(snap.account_value,0)+' · 更新 '+tm((snap.ts||0)*1000);box.replaceChildren(h('tr',{},h('td',{class:'sub',colspan:'7'},'该地址当前无持仓')));tl.textContent='';return}
+ sum.textContent='🐋 '+cfg.label+' · 账户价值 $'+fmt(snap.account_value,0)+' · 保证金 $'+fmt(snap.margin_used,0)+' · 更新 '+tm((snap.ts||0)*1000);
+ const all=(snap.positions||[]).slice().sort((a,b)=>(b.notional||0)-(a.notional||0));
+ const expanded=!!S.whaleExpanded[expandKey];
+ const list=expanded?all:all.slice(0,WHALE_COLLAPSE);
+ const rows=[h('tr',{},h('th',{},'币种'),h('th',{},'方向'),h('th',{},'杠杆'),h('th',{},'仓位规模'),h('th',{},'开仓/均价'),h('th',{},'开仓时间'),h('th',{},'浮盈'))];
+ list.forEach(p=>{const px=p.open_avg_px||p.entry_px;rows.push(h('tr',{},
+   h('td',{},h('b',{},p.coin)),h('td',{class:p.side==='多'?'up':'dn'},p.side),h('td',{},(p.leverage||'-')+'x'),
+   h('td',{},fmt(Math.abs(p.szi),4)+' ≈$'+fmt(p.notional,0)),h('td',{},fmt(px)),
+   h('td',{class:'sub'},p.open_ms?tm(p.open_ms):'—'),h('td',{class:p.upnl>=0?'up':'dn'},sg(p.upnl)+'$')))});
+ box.replaceChildren(...rows);
+ if(all.length>WHALE_COLLAPSE){
+   const tlEl=$('#'+expandKey+'tl'), card=tlEl.closest('.card');
+   const kls='.whale-more-'+expandKey;
+   card.querySelectorAll(kls).forEach(b=>b.remove());
+   const btn=h('button',{class:'btn whale-more-'+expandKey,style:'margin-top:6px',onclick:()=>{S.whaleExpanded[expandKey]=!S.whaleExpanded[expandKey];renderWhaleAddr(addr,expandKey)}},
+     expanded?'收起（仅显示前 '+WHALE_COLLAPSE+' 条）':'显示全部（'+all.length+' 条）');
+   tlEl.before(btn);
+ }
+ tl.textContent='持仓异动（新开/平仓/方向反转/增减仓）实时推送到电报与邮件。';
+}
+
+function renderWhaleList(){
+ const st=S.state;if(!st)return;
+ const wl=(st.whale||{});
+ let addrs=(wl.addrs||[]).slice();
+ // 强制排序：含"1号/2号/3号"的按顺序在最前，其余按加入顺序
+ const rank=label=>{for(const k of ['1号','2号','3号'])if(label.includes(k))return {'1号':0,'2号':1,'3号':2}[k];return 99;};
+ addrs.sort((a,b)=>{
+   const oa=rank(a.label||''), ob=rank(b.label||'');
+   if(oa!==ob)return oa-ob;
+   return 0;
+ });
+ if(!S.whaleSel&&addrs.length)S.whaleSel=addrs[0].address;
+ const box=$('#wlist');
+ const rows=[h('tr',{},h('th',{},'地址'),h('th',{},'标签'),h('th',{},'门槛(USD)'),h('th',{},'加入后盈亏'),h('th',{},'电报'),h('th',{},'邮件'),h('th',{},'汇报'),h('th',{},'操作'))];
+ addrs.forEach(a=>{
+   const short=a.address.slice(0,10)+'…'+a.address.slice(-6);
+   const sel=S.whaleSel===a.address;
+   const toggleBtn=(label,on,fn)=>h('button',{class:'btn'+(on?'':' bad'),style:'font-size:11px;padding:2px 6px;margin-right:2px',onclick:e=>{e.stopPropagation();fn(!on)}},on?'✓':'—');
+   const pnl=(wl.pnl||{})[a.address]||{};
+   const pnlUsd=pnl.pnl_usd==null?'—':(pnl.pnl_usd>=0?'+':'')+fmt(pnl.pnl_usd,0);
+   const pnlCls=pnl.pnl_usd==null?'':cls(pnl.pnl_usd);
+   const ed=S.whaleEdit===a.address;
+   const thrCell = ed ? h('td',{},
+     h('input',{class:'inp',type:'number',value:String(a.move_threshold_usd||10000),style:'width:90px;padding:2px 4px;font-size:11px',
+       onchange:e=>{const v=parseFloat(e.target.value);if(!isFinite(v)||v<0)return;watchWhaleCfg(a.address,{move_threshold_usd:v});S.whaleEdit=null;renderWhaleList()}}),
+     h('button',{class:'btn',style:'font-size:11px;padding:1px 6px;margin-left:4px',onclick:e=>{e.stopPropagation();S.whaleEdit=null;renderWhaleList()}}, '取消')) : h('td',{},a.move_threshold_usd||10000);
+   const op=h('td',{},
+     h('button',{class:'btn',style:'font-size:11px;padding:2px 6px;margin-right:4px',onclick:e=>{e.stopPropagation();S.whaleSel=a.address;renderWhaleAddr(a.address,'w'+a.address.slice(-4));renderWhaleList()}},
+       sel?'已选':'持仓'),
+     h('button',{class:'btn',style:'font-size:11px;padding:2px 6px;margin-right:4px',onclick:e=>{e.stopPropagation();S.whaleEdit=a.address;renderWhaleList()}},
+       ed?'确认':'修改门槛'),
+     h('button',{class:'btn bad',style:'font-size:11px;padding:2px 6px',onclick:e=>{e.stopPropagation();watchWhaleRemove(a.address)}},
+       '移除'));
+   rows.push(h('tr',{onclick:()=>{S.whaleSel=a.address;renderWhaleAddr(a.address,'w'+a.address.slice(-4));renderWhaleList()},
+      style:sel?'background:var(--hl,rgba(255,255,255,.08))':''},
+     h('td',{class:'sub',title:a.address},short),
+     h('td',{},
+       edLabel===a.address ? h('div',{},
+         h('input',{class:'inp',type:'text',value:a.label||'',style:'width:110px;padding:2px 4px;font-size:11px',
+           onblur:e=>{watchWhaleCfg(a.address,{label:e.target.value.trim()});S.whaleEditLabel=null;renderWhaleList()}}),
+         h('button',{class:'btn',style:'font-size:11px;padding:1px 6px;margin-left:4px',onclick:e=>{e.stopPropagation();S.whaleEditLabel=null;renderWhaleList()}},'取消')) :
+         h('div',{style:'display:flex;align-items:center;gap:6px'},
+           h('span',{},a.label||a.address),
+           h('button',{class:'btn',style:'font-size:10px;padding:1px 6px',onclick:e=>{e.stopPropagation();S.whaleEditLabel=a.address;renderWhaleList()}},'改备注'))),
+     thrCell,
+     h('td',{class:pnlCls},pnlUsd),
+     h('td',{},toggleBtn('电报',a.notify_tg,v=>watchWhaleCfg(a.address,{notify_tg:v}))),
+     h('td',{},toggleBtn('邮件',a.notify_email,v=>watchWhaleCfg(a.address,{notify_email:v}))),
+     h('td',{},toggleBtn('汇报',a.digest,v=>watchWhaleCfg(a.address,{digest:v}))),
+     op));
+ });
+ box.replaceChildren(...rows);
+}
+
+function watchWhaleAdd(){
+ const a=$('#waddr').value.trim(),lab=$('#wlabel').value.trim(),msg=$('#wmsg');
+ if(!/^0x[a-fA-F0-9]{40}$/.test(a)){msg.textContent='地址格式不正确';return}
+ msg.textContent='';
+ postJSON('/api/whale/add',{address:a,label:lab}).then(j=>{
+   if(j.error){msg.textContent=j.error;return}
+   $('#waddr').value='';$('#wlabel').value='';renderWhaleList();poll();
+ }).catch(e=>{msg.textContent='添加失败：'+e.message});
+}
+function watchWhaleRemove(addr){
+ if(!confirm('确定取消关注 '+addr.slice(0,10)+'…？'))return;
+ postJSON('/api/whale/remove',{address:addr}).then(j=>{
+   if(j.error){warn(j.error);return}renderWhaleList();poll();
+ }).catch(e=>{warn('移除失败：'+e.message)});
+}
+function watchWhaleCfg(addr,patch){
+ if(!patch)return;
+ postJSON('/api/whale/config',Object.assign({address:addr},patch)).then(j=>{
+   if(j.error){warn(j.error);return}renderWhaleList();poll();
+ }).catch(e=>{warn('配置失败：'+e.message)});
+}
+
+$('#wadd').onclick=watchWhaleAdd;
+$('#waddr').addEventListener('keydown',e=>{if(e.key==='Enter')watchWhaleAdd()});
+function renderChain(){const st=S.state;if(!st)return;const c=st.chain||{},sum=$('#chsum'),pnl=$('#chpnl'),tx=$('#chtx'),rl=$('#chrl');
+ const rows=[h('tr',{},h('th',{},'标注'),h('th',{},'链'),h('th',{},'资产'),h('th',{},'净额'),h('th',{},'成本$'),h('th',{},'现值$'),h('th',{},'估算盈亏$'))];
+ (c.pnl||[]).forEach(p=>{rows.push(h('tr',{},
+   h('td',{},h('b',{},p.label)),h('td',{},p.chain==='eth'?'ETH':'BTC'),h('td',{},p.asset),
+   h('td',{},fmt(p.net,6)),h('td',{},fmt(p.cost_usd,0)),h('td',{},fmt(p.value_usd,0)),
+   h('td',{class:(p.pnl_usd||0)>=0?'up':'dn'},p.pnl_usd==null?'—':sg(p.pnl_usd)+'$')))});
+ pnl.replaceChildren(...rows);
+ const trows=[h('tr',{},h('th',{},'时间'),h('th',{},'标注'),h('th',{},'链'),h('th',{},'资产'),h('th',{},'方向'),h('th',{},'数量'),h('th',{},'≈USD'))];
+ (c.recent||[]).slice(0,25).forEach(t=>{trows.push(h('tr',{},
+   h('td',{class:'sub'},tm(t.ts*1000)),h('td',{},t.label),h('td',{},t.chain==='eth'?'ETH':'BTC'),h('td',{},t.asset),
+   h('td',{class:t.dir==='in'?'up':'dn'},t.dir==='in'?'转入':'转出'),h('td',{},fmt(t.amount,4)),
+   h('td',{class:'sub'},t.usd_at==null?'—':'$'+fmt(t.usd_at,0))))});
+ tx.replaceChildren(...trows);
+ sum.textContent=(c.recent||[]).length?('共 '+(c.pnl||[]).length+' 个地址 · 变动记录 '+(c.recent||[]).length+' 条'):'（首轮仅登记，之后变动实时推送）';
+ rl.textContent='每次链上变动（转入/转出）实时推送邮件 + 电报，标注 噪音1 / 噪音2。';
+}
+function posCard(p){const side=p.side>0?'多':p.side<0?'空':'空仓',on=p.side!==0;
+ const kv=on?[['方向',side+' ▲▼'.charAt(p.side>0?1:2)],['名义',fmt(p.notional,0)+' U'],['开仓价',fmt(p.entry)],['现价',fmt(p.price)],['浮盈亏',h('b',{class:cls(p.upnl)},sg(p.upnl)+' U')],['止损',p.stop?fmt(p.stop):'无（≥15天不平）'],['剩余',countdown(p.exit_ms)],['权益',fmt(p.equity)+' U']]
+  :[['权益',fmt(p.equity)+' U'],['已实现',sg(p.realized)+' U'],['成交笔数',p.n],['胜率',p.win==null?'—':fmt(p.win*100,0)+'%']];const kids=[];kv.forEach(([a,b])=>kids.push(h('span',{},a),h('span',{},b)));
+ return h('div',{class:'p'},h('h3',{},h('span',{},KEYN[p.key]+' · '+(p.hz==='short'?'1小时':'15天')),h('span',{class:'chip '+(p.side>0?'ok':p.side<0?'bad':'')},side)),h('div',{class:'kv'},kids),on?null:h('div',{class:'sub',style:'margin-top:6px'},p.reason||''))}
+function ctlPosTab(){seg($('#ptab'),[['all','全部'],['short','短线'],['long','长线']],S.posTab,k=>{S.posTab=k;ctlPosTab();renderPos()})}
+async function renderPos(){const st=S.state;if(!st)return;const P=st.positions,eq=P.reduce((a,p)=>a+p.equity,0),up=P.reduce((a,p)=>a+p.upnl,0),re=P.reduce((a,p)=>a+p.realized,0);
+ $('#psum').replaceChildren(h('span',{},'总权益'),h('b',{},fmt(eq)+' / '+fmt(st.config.capital*4,0)+' U'),h('span',{},'相对本金'),h('b',{class:cls(eq-st.config.capital*4)},sg(eq-st.config.capital*4)+' U'),h('span',{},'浮动盈亏'),h('b',{class:cls(up)},sg(up)+' U'),h('span',{},'已实现（含成本）'),h('b',{class:cls(re)},sg(re)+' U'),
+  h('span',{},'成本模型'),h('span',{},'往返 '+fmt(st.config.cost_rt*100,2)+'%，'+(st.config.strict?'严格模式（预期收益低于成本不开仓）':'主动模式（信号达标即开仓，成本照计）')));
+ const shown=S.posTab==='all'?P:P.filter(p=>p.hz===S.posTab);
+ $('#pos').replaceChildren(...shown.map(posCard));ctlPosTab();
+ renderAcct();
+ try{S.trades=await api('/api/hist/trades?limit=30');renderTrades()}catch(e){}}
+function renderTrades(){const rows=S.trades||[],shown=S.trAll?rows:rows.slice(0,5);
+ $('#trades').replaceChildren(h('tr',{},...['时间','仓位','方向','开仓','平仓','净盈亏','原因','持有'].map(x=>h('th',{},x))),...shown.map(t=>h('tr',{},h('td',{},tm(t.ts,true)),h('td',{},KEYN[t.k]),h('td',{},t.side>0?'多':'空'),h('td',{},fmt(t.entry)),h('td',{},fmt(t.exit)),h('td',{class:cls(t.pnl)},sg(t.pnl)+' U'),h('td',{},t.reason),h('td',{},fmt(t.held_h,1)+'h'))));
+ $('#trsum').textContent=rows.length?('共 '+rows.length+' 笔'):'';
+ $('#trmore').style.display=rows.length<=5?'none':'inline-block';
+ $('#trmore').textContent=S.trAll?'收起':'显示全部（'+rows.length+'）'}
+
+/* ---------- 我的模拟账户（现货 + 合约 / 逐仓 / 统一总资产） ---------- */
+async function postJSON(url,body,ms=12000){const ac=new AbortController();const t=setTimeout(()=>ac.abort(),ms);
+ try{const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:ac.signal,cache:'no-store'});
+  const j=await r.json().catch(()=>({error:'响应解析失败 HTTP '+r.status}));if(!r.ok&&j.error==null)j.error='HTTP '+r.status;return j}
+ finally{clearTimeout(t)}}
+
+async function acctAct(body){$('#myerr').textContent='';
+ try{const j=await postJSON('/api/mypos',body);
+  if(j.error){$('#myerr').textContent='操作失败：'+j.error;return false}
+  if(j.myacct&&S.state)S.state.myacct=j.myacct;renderAcct();return true}
+ catch(e){$('#myerr').textContent=(e.name==='AbortError'?'请求超时，请重试':'操作失败：'+e.message);return false}}
+
+function renderAcct(){const st=S.state;if(!st||!st.myacct)return;const A=st.myacct,W=A.wallet;
+ const w=$('#wallet');w.replaceChildren(
+  h('span',{class:'sub'},'总资产'),h('b',{class:'big',style:cls(W.equity)},fmt(W.equity,2)+' U'),
+  h('span',{class:'sub'},'本金'),h('span',{},fmt(W.principal,2)+' U'),
+  h('span',{class:'sub'},'盈亏'),h('b',{class:cls(W.pnl)},sg(W.pnl,2)+' U'+(W.pnl_pct==null?'':'（'+sg(W.pnl_pct,2)+'%）')));
+ const a=A[S.acctAcct];
+ seg($('#accttab'),[['spot','📈 现货'],['futures','⚙️ 合约（逐仓）']],S.acctAcct,k=>{S.acctAcct=k;S.acctSig=null;renderAcct()});
+ const body=$('#acct-body');
+ // 表单只在账户/本金/持仓结构变化时重建，避免 3s 轮询清空正在输入的内容
+ const sig=[S.acctAcct,a&&a.principal,a&&a.positions?a.positions.length:0,a&&a.positions?a.positions.map(p=>p.id+':'+p.qty.toFixed(6)).join(','):''].join('|');
+ if(S.acctSig===sig&&body.dataset.built==='1'){acctLive(a);return}
+ S.acctSig=sig;body.dataset.built='1';
+ if(!a||!(a.principal>0)){
+  body.replaceChildren(h('div',{class:'sub',style:'margin-bottom:8px'},'该账户尚未设置本金。填入本金并重置即可开始。'),
+   h('div',{class:'row'},h('input',{id:'rstp',class:'inp',type:'number',step:'any',min:'0',placeholder:'本金 USDT'}),
+    h('button',{class:'btn',id:'rstdo'},'设置本金 / 重置账户')),
+   h('div',{class:'sub'},'提示：重置会清空该账户的现金与持仓，回到刚设好本金的状态。'));
+  $('#rstdo').onclick=()=>{const p=parseFloat($('#rstp').value);if(!(p>=0)){$('#myerr').textContent='请填本金';return}
+   if(confirm('重置'+(S.acctAcct==='spot'?'现货':'合约')+'账户？将清空现金与持仓。'))acctAct({action:'reset',account:S.acctAcct,principal:p})};
+  return}
+ const isFut=S.acctAcct==='futures';
+ // 交易面板
+ const mkt=S.mtop==='ETHUSDT'?'ETH':'BTC';
+ const px=(st.prices||{})[mkt+'USDT']?st.prices[mkt+'USDT'].price:null;
+ const panel=h('div',{class:'p',style:'margin-bottom:10px'},
+  h('h3',{},h('span',{},'下单'),h('span',{class:'sub',id:'tPxNow'},'现价 '+(px==null?'—':fmt(px)))),
+  h('div',{class:'row',style:'margin-top:6px'},
+   h('select',{id:'tSym'},h('option',{value:'BTC'},'BTC'),h('option',{value:'ETH'},'ETH')),
+   isFut?h('select',{id:'tSide'},h('option',{value:'1'},'做多'),h('option',{value:'-1'},'做空')):null,
+   isFut?h('input',{id:'tLev',class:'inp',type:'number',min:'1',step:'1',value:'10',style:'width:70px',placeholder:'杠杆'}):null,
+   h('input',{id:'tQty',class:'inp',type:'number',step:'any',min:'0',placeholder:'数量'}),
+   isFut?h('button',{class:'btn',id:'tQuick'},'按保证金'):null),
+  h('div',{class:'row',style:'margin-top:0'},
+   h('input',{id:'tPx',class:'inp',type:'number',step:'any',min:'0',placeholder:'价格（留空=实时价）',style:'flex:1 1 140px'}),
+   h('input',{id:'tFee',class:'inp',type:'number',step:'any',min:'0',value:String(a.fee*100),style:'width:88px',placeholder:'手续费%'}),
+   h('button',{class:'btn',id:'tBuy',style:'flex:1 1 100%'},isFut?'开仓':'买入')),
+  h('div',{class:'sub'},isFut?'逐仓：开仓冻结保证金 = 名义 ÷ 杠杆，另收手续费；平仓返还保证金 ± 盈亏。':'现货：只做多，买入花现金得币，卖出得现金。'));
+ body.replaceChildren(panel);
+ const setQty=v=>{$('#tQty').value=v};
+ if($('#tQuick'))$('#tQuick').onclick=()=>{const lev=Math.max(1,+$('#tLev').value||1),pr=+$('#tPx').value||px||0;
+  if(!pr){$('#myerr').textContent='需要价格（现价未就绪时请手填）';return}setQty(((a.cash*0.95*lev)/pr).toFixed(6))};
+ $('#tBuy').onclick=()=>{const sym=$('#tSym').value,qty=parseFloat($('#tQty').value),price=parseFloat($('#tPx').value)||0,
+  fee=(parseFloat($('#tFee').value)||0)/100, side=isFut?(+$('#tSide').value):1, lev=isFut?Math.max(1,+$('#tLev').value||1):1;
+  if(!(qty>0)){$('#myerr').textContent='请填数量';return}
+  acctAct({action:'trade',account:S.acctAcct,op:isFut?'open':'buy',sym,side,qty,price,leverage:lev,fee}).then(ok=>{if(ok){$('#tQty').value=''}})};
+ body.append(h('div',{id:'acct-live'}));
+ body.append(h('div',{class:'row'},h('span',{class:'sp'}),
+  h('button',{class:'btn',onclick:()=>{const p=prompt('重置为多少本金？（清空现金与持仓）',String(a.principal));if(p!==null&&!(isNaN(parseFloat(p))))acctAct({action:'reset',account:S.acctAcct,principal:parseFloat(p)})}},'重置账户本金/持仓')));
+ buildAcctLive(a);
+ eqCurve(A.history,s => S.acctAcct==='futures'?s.futures:s.spot, a.principal);
+}
+function buildAcctLive(a){const box=$('#acct-live');if(!box)return;
+ const cols=['币种','方向','杠杆','数量','入场价','现价','保证金','强平价','浮盈$','收益率%','操作'];
+ const rows=[h('tr',{},...cols.map(x=>h('th',{},x)))];
+ (a.positions||[]).forEach(p=>{const cells=[h('td',{},h('b',{},SHORT[p.sym]||p.sym)),h('td',{class:p.side>0?'up':'dn'},p.side>0?'多':'空'),h('td',{},p.leverage>1?p.leverage+'x':'—'),
+   h('td',{},fmt(p.qty,6)),h('td',{},fmt(p.entry)),h('td',{},p.price==null?'—':fmt(p.price)),h('td',{},fmt(p.margin,0)),
+   p.liq==null?h('td',{class:'sub'},'—'):h('td',{class:'sub'},fmt(p.liq,0)),
+   h('td',{class:cls(p.pnl)},p.pnl==null?'—':sg(p.pnl,1)),h('td',{class:cls(p.pnl_pct)},p.pnl_pct==null?'—':sg(p.pnl_pct,1)+'%'),
+   h('td',{},h('button',{class:'btn',onclick:()=>doClose(S.acctAcct,p)},'平'))];
+  rows.push(h('tr',{},...cells))});
+ box.replaceChildren(
+  h('div',{class:'kv',style:'margin:4px 0 8px'},
+   h('span',{},'权益'),h('b',{class:cls(a.pnl)},fmt(a.equity,2)+' U'),
+   h('span',{},'可用现金'),h('span',{},fmt(a.cash,2)+' U'),
+   h('span',{},'持仓保证金'),h('span',{},fmt(a.margin,2)+' U'),
+   h('span',{},'浮动盈亏'),h('b',{class:cls(a.upnl)},sg(a.upnl,2)+' U'),
+   h('span',{},'本账户盈亏'),h('b',{class:cls(a.pnl)},sg(a.pnl,2)+' U'+(a.pnl_pct==null?'':'（'+sg(a.pnl_pct,2)+'%）'))),
+  h('div',{class:'scroll'},h('table',{},...rows)));}
+function acctLive(a){buildAcctLive(a);
+ const st=S.state,el=$('#tPxNow');if(!el)return;const mkt=S.mtop==='ETHUSDT'?'ETH':'BTC',px=(st.prices||{})[mkt+'USDT']?st.prices[mkt+'USDT'].price:null;
+ if(px!=null)el.textContent='现价 '+fmt(px);}
+function doClose(acct,p){const px=prompt('平仓数量（留空=全部 ' + fmt(p.qty,6) + '）：','');
+ if(px===null)return;const q=(px.trim()==='')?p.qty:parseFloat(px);if(!(q>0)){$('#myerr').textContent='数量无效';return}
+ acctAct({action:'trade',account:acct,op:'close',id:p.id,sym:p.sym,qty:q})}
+
+function eqCurve(hist,pick,principal){const cv=$('#eqcv');if(!cv)return;
+ const pts=(hist||[]).map(s=>[s.ts,pick(s)]).filter(p=>p[1]!=null);
+ const dpr=window.devicePixelRatio||1,W=cv.clientWidth,H=cv.clientHeight;cv.width=W*dpr;cv.height=H*dpr;
+ const ctx=cv.getContext('2d');ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,W,H);
+ const st=getComputedStyle(document.documentElement),MU=st.getPropertyValue('--mu').trim(),BD=st.getPropertyValue('--bd').trim(),UP=st.getPropertyValue('--up').trim(),DN=st.getPropertyValue('--dn').trim();
+ ctx.font='11px -apple-system,sans-serif';
+ if(pts.length<2){ctx.fillStyle=MU;ctx.fillText('曲线需要积累数据（后台每分钟记录一次，稍后回来看看）',10,H/2);return}
+ const pl=8,pr=8,pt=10,pb=18,cw=W-pl-pr,ch=H-pt-pb;
+ let lo=Math.min(...pts.map(p=>p[1]),principal||Infinity),hi=Math.max(...pts.map(p=>p[1]),principal||-Infinity);
+ if(hi===lo){hi+=1;lo-=1}const pad=(hi-lo)*0.08;lo-=pad;hi+=pad;
+ const x0=pts[0][0],x1=pts[pts.length-1][0]||1;
+ const X=t=>pl+(t-x0)/((x1-x0)||1)*cw,Y=v=>pt+(hi-v)/(hi-lo)*ch;
+ ctx.strokeStyle=BD;ctx.fillStyle=MU;
+ for(let k=0;k<=3;k++){const v=lo+(hi-lo)*k/3,y=Y(v);ctx.beginPath();ctx.moveTo(pl,y);ctx.lineTo(W-pr,y);ctx.stroke();ctx.fillText(fmt(v,0),pl+2,y-2)}
+ if(principal){const y=Y(principal);ctx.setLineDash([4,3]);ctx.strokeStyle=MU;ctx.beginPath();ctx.moveTo(pl,y);ctx.lineTo(W-pr,y);ctx.stroke();ctx.setLineDash([])}
+ const last=pts[pts.length-1][1],col=last>=(principal||last)?UP:DN;
+ ctx.strokeStyle=col;ctx.lineWidth=1.7;ctx.beginPath();pts.forEach((p,i)=>i?ctx.lineTo(X(p[0]),Y(p[1])):ctx.moveTo(X(p[0]),Y(p[1])));ctx.stroke();}
+
+/* ---------- 历史页 ---------- */
+function line(cv,series,opt={}){const ctx=cv.getContext('2d'),dpr=window.devicePixelRatio||1,W=cv.clientWidth,H=cv.clientHeight;cv.width=W*dpr;cv.height=H*dpr;ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,W,H);
+ const st=getComputedStyle(document.documentElement),MU=st.getPropertyValue('--mu').trim(),BD=st.getPropertyValue('--bd').trim();ctx.font='11px sans-serif';
+ const all=series.flatMap(s=>s.pts.map(p=>p[1]));if(!all.length){ctx.fillStyle=MU;ctx.fillText('暂无数据（需要积累）',12,24);return}
+ let lo=Math.min(...all,opt.min??Infinity),hi=Math.max(...all,opt.max??-Infinity);if(hi===lo){hi+=1;lo-=1}const pd=(hi-lo)*.08;lo-=pd;hi+=pd;const pl=44,pb=18,pt=8,cw=W-pl-6,ch=H-pb-pt;
+ const x0=Math.min(...series.flatMap(s=>s.pts.map(p=>p[0]))),x1=Math.max(...series.flatMap(s=>s.pts.map(p=>p[0])))||1,X=v=>pl+(v-x0)/((x1-x0)||1)*cw,Y=v=>pt+(hi-v)/(hi-lo)*ch;
+ ctx.strokeStyle=BD;ctx.fillStyle=MU;for(let k=0;k<=3;k++){const v=lo+(hi-lo)*k/3,y=Y(v);ctx.beginPath();ctx.moveTo(pl,y);ctx.lineTo(W-6,y);ctx.stroke();ctx.fillText(opt.pct?fmt(v*100,0)+'%':fmt(v,0),2,y+4)}
+ if(opt.ref!=null){const y=Y(opt.ref);ctx.setLineDash([4,3]);ctx.beginPath();ctx.moveTo(pl,y);ctx.lineTo(W-6,y);ctx.stroke();ctx.setLineDash([])}
+ for(const s of series){ctx.strokeStyle=s.color;ctx.lineWidth=1.6;ctx.beginPath();s.pts.forEach((p,i)=>i?ctx.lineTo(X(p[0]),Y(p[1])):ctx.moveTo(X(p[0]),Y(p[1])));ctx.stroke()}
+ if(opt.time){ctx.fillStyle=MU;ctx.fillText(tm(x0,true),pl,H-4);const s=tm(x1,true);ctx.fillText(s,W-6-ctx.measureText(s).width,H-4)}}
+const KCOL={BTC_short:'#f7931a',ETH_short:'#627eea',BTC_long:'#d6334a',ETH_long:'#0a8f6a'};
+async function loadHist(reset){if(reset){S.hist.off=0}
+ const sel=$('#hk');if(!sel.options.length){sel.replaceChildren(h('option',{value:'all'},'全部仓位'),...Object.entries(KEYN).map(([k,v])=>h('option',{value:k},v)));sel.onchange=()=>loadHist(true);$('#hs').onchange=()=>loadHist(true);$('#hh').onchange=()=>loadHist(true)}
+ const k=sel.value;try{const s=await api('/api/hist/summary');
+  $('#hsum').replaceChildren(h('tr',{},...['仓位','已核对','命中率','Brier技能','区间覆盖(期望80%)','平均实际涨跌','待核对','成交','累计盈亏'].map(x=>h('th',{},x))),
+   ...Object.entries(KEYN).map(([key,name])=>{const r=s.keys[key]||{n:0};return h('tr',{},h('td',{},name),h('td',{},r.n),h('td',{},r.n?fmt(r.hit*100,1)+'%':'—'),h('td',{class:r.bss==null?'':cls(r.bss)},r.bss==null?'样本不足':sg(r.bss,3)),h('td',{},r.n?fmt(r.cover*100,0)+'%':'—'),h('td',{class:r.n?cls(r.avg_ret):''},r.n?sg(r.avg_ret*100,3)+'%':'—'),h('td',{},r.open||0),h('td',{},r.trades?r.trades.c:0),h('td',{class:cls(r.trades?r.trades.pnl:0)},r.trades?sg(r.trades.pnl)+' U':'—'))}));
+  $('#hwf').textContent='历史滚动回测（样本外，启动时用历史数据重算）：'+Object.entries(KEYN).map(([key,name])=>{const w=s.wf[key].stats;return name+' '+(w.n?fmt(w.hit*100,1)+'%（n='+w.n+'）':'—')}).join('；')+'。命中率接近 50% 说明目前没有可靠优势。';
+  const ck=k==='all'?'BTC_short':k;$('#hck').textContent='（'+KEYN[ck]+'）';const cal=s.calibration.filter(c=>c.k===ck);
+  $('#hcal').replaceChildren(h('tr',{},...['预测上涨概率区间','样本数','实际上涨比例','偏差'].map(x=>h('th',{},x))),...cal.map(c=>{const mid=(c.b+.5)/10;return h('tr',{},h('td',{},c.b*10+'%–'+(c.b*10+10)+'%'),h('td',{},c.n),h('td',{},fmt(c.up*100,1)+'%'),h('td',{class:cls(c.up-mid)},sg((c.up-mid)*100,1)+'%'))}));
+  const ser=await api('/api/hist/series?k='+ck);$('#hrk').textContent='（'+KEYN[ck]+'，虚线为 50%）';line($('#cvr'),[{color:'#2962ff',pts:ser.rolling.map(r=>[r.i,r.v])}],{pct:1,ref:.5,min:.4,max:.6});
+  const eqs=await Promise.all(Object.keys(KEYN).map(async key=>({key,s:(await api('/api/hist/series?k='+key)).equity})));
+  line($('#cve'),eqs.map(e=>({color:KCOL[e.key],pts:e.s.map(r=>[r.ts,r.equity])})),{time:1,ref:S.state?S.state.config.capital:10000});$('#hleg').replaceChildren(...Object.entries(KEYN).map(([key,n])=>h('span',{style:'margin-right:10px;color:'+KCOL[key]},'● '+n)));
+  const rows=await api(`/api/hist/preds?k=${k}&status=${$('#hs').value}&hit=${$('#hh').value}&limit=40&offset=${S.hist.off}`);
+  const tb=$('#hp');if(reset||!tb.children.length)tb.replaceChildren(h('tr',{},...['预测时间','仓位','方向','概率','预期','区间','起点价','到期价','实际','结果'].map(x=>h('th',{},x))));
+  rows.forEach(r=>tb.append(h('tr',{},h('td',{},tm(r.t_pred,true)+(r.src==='warm'?' ·补':'')),h('td',{},KEYN[r.k]),h('td',{class:dcol(r.direction)},DIR[r.direction]),h('td',{},fmt(r.p*100,1)+'%'),h('td',{class:cls(r.mu)},sg(r.mu*100,2)+'%'),h('td',{},sg(r.q10*100,1)+'~'+sg(r.q90*100,1)+'%'),h('td',{},fmt(r.price0)),
+   h('td',{},r.resolved?fmt(r.price1):'待核对'),h('td',{class:r.resolved?cls(r.ret):''},r.resolved?sg(r.ret*100,2)+'%':'—'),h('td',{class:r.resolved?(r.hit?'up':'dn'):'mu'},r.resolved?(r.hit?'✓ 对':'✗ 错'):'…'))));
+  $('#more').style.display=rows.length<40?'none':'inline-block';$('#more').onclick=()=>{S.hist.off+=40;loadHist(false)}}catch(e){warn('历史加载失败：'+e.message)}}
+
+/* ---------- 股票页 ---------- */
+function spark(a,up){const n=a.length,ns='http://www.w3.org/2000/svg',s=document.createElementNS(ns,'svg');s.setAttribute('viewBox','0 0 100 34');s.setAttribute('preserveAspectRatio','none');if(n<2)return s;
+ const lo=Math.min(...a),hi=Math.max(...a),Y=v=>30-(v-lo)/((hi-lo)||1)*26,p=document.createElementNS(ns,'polyline');p.setAttribute('points',a.map((v,i)=>(i/(n-1)*100).toFixed(1)+','+Y(v).toFixed(1)).join(' '));
+ p.setAttribute('fill','none');p.setAttribute('stroke',up?'var(--up)':'var(--dn)');p.setAttribute('stroke-width','1.6');p.setAttribute('vector-effect','non-scaling-stroke');s.append(p);return s}
+function renderStocks(force){const st=S.state;if(!st)return;const q=st.stocks.q;if(!force&&!sig('stocks',[q,sc.sym]))return;$('#sg').replaceChildren(...st.stocks.list.map(s=>{const d=q[s]||{};
+  return h('div',{class:'sc'+(sc.sym===s?' on':''),onclick:()=>{sc.sym=s;sc.load();renderStocks(true)}},h('div',{style:'display:flex;justify-content:space-between'},h('b',{},s),h('span',{class:'t'},d.open_now?'交易中':'休市')),
+   h('div',{},d.price!=null?fmt(d.price):'—',' ',h('span',{class:d.chg_pct==null?'mu':cls(d.chg_pct)},d.chg_pct==null?'':sg(d.chg_pct)+'%')),d.err&&d.price==null?h('div',{class:'sub'},d.err):spark(d.spark||[],(d.chg_pct||0)>=0))}));
+ const d=q[sc.sym]||{};$('#snm').textContent=sc.sym;$('#spx').textContent=d.price!=null?fmt(d.price):'—';const c=$('#schg');c.className=d.chg_pct==null?'mu':cls(d.chg_pct);c.textContent=d.chg_pct==null?'':sg(d.chg_pct)+'% 今日'}
+function ctlStock(){seg($('#srng'),SRNG,sc.range,k=>{sc.range=k;ctlStock();sc.load()});seg($('#ssty'),[['area','面积'],['candle','K线']],sc.style,k=>{sc.style=k;ctlStock();sc.draw()})}
+async function stockSearch(){const q=$('#sq').value.trim();if(!q){$('#sres').replaceChildren();return}
+ $('#smk').textContent='搜索中…';try{const j=await api('/api/stocks/search?q='+encodeURIComponent(q));
+  $('#smk').textContent=j.results.length?'':'无匹配结果';
+  $('#sres').replaceChildren(...j.results.map(r=>h('div',{class:'r'},h('b',{},r.symbol),h('span',{class:'sub'},r.name+(r.exch?' · '+r.exch:'')),h('span',{class:'sp'}),
+   (S.state&&(S.state.stocks.list||[]).includes(r.symbol))?h('span',{class:'sub'},'已关注'):h('button',{class:'btn',onclick:()=>watchAct('add',r.symbol)},'+ 关注'))))}catch(e){$('#smk').textContent='搜索失败：'+e.message}}
+async function watchAct(action,symbol){try{const j=await postJSON('/api/watch',{action,symbol});
+ if(j.error){$('#smk').textContent=j.error;return}S.sig={};if(S.state&&j.list)S.state.stocks.list=j.list;renderStocks(true);stockSearch()}catch(e){$('#smk').textContent='操作失败：'+e.message}}
+$('#sgo').onclick=stockSearch;$('#sq').addEventListener('keydown',e=>{if(e.key==='Enter')stockSearch()});
+$('#sdel').onclick=()=>{if(S.state&&(S.state.stocks.list||[]).length<=1)return;$('#smk').textContent='';watchAct('remove',sc.sym)};
+
+/* ---------- 全局 ---------- */
+function warn(t){const w=$('#warn');w.textContent=t;w.style.display=t?'block':'none'}
+function renderTop(){const st=S.state;if(!st)return;const errs=Object.entries(st.status.errors||{}).map(([k,v])=>k+': '+v);warn(errs.length?'注意：'+errs.join('；'):'');
+ $('#cPhase').textContent=st.status.phase+(st.status.last_cycle?' · 预测 '+tm(st.status.last_cycle*1000):'');
+ const t=st.telegram,c=$('#cTg');c.className='chip '+(t.enabled&&!t.err?'ok':t.enabled?'bad':'');c.textContent=t.enabled?(t.err?'电报异常':'电报已连接'):'电报未配置'}
+async function poll(){try{S.state=await api('/api/state');renderTop();renderWhaleList();if(S.whaleSel)renderWhaleAddr(S.whaleSel,'w'+S.whaleSel.slice(-4));renderChain();const v=(location.hash||'#market').slice(1);
+ if(v==='market'){$('#monsum').textContent='巨鲸实时持仓 · 链上变动实时推送';renderMarket()}else if(v==='pos'){renderPos()}else if(v==='news'){renderNews()}}catch(e){warn('状态获取失败：'+e.message)}}
+async function whoami(){try{const w=await api('/api/whoami');const c=$('#cAcc');c.textContent=w.mode==='tailscale'?'Tailscale'+(w.user?' · '+w.user.split('@')[0]:''):'本机';c.className='chip ok'}catch(e){$('#cAcc').textContent='连接异常';$('#cAcc').className='chip bad'}}
+async function ping(){const c=$('#cAcc'),t0=performance.now();try{const r=await fetch('/api/ping',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({t:Date.now()})}),j=await r.json();if(!r.ok)throw new Error(j.error||r.status);
+ c.textContent=(j.mode==='tailscale'?'Tailscale':'本机')+' ✓ '+Math.round(performance.now()-t0)+'ms'}catch(e){c.textContent='测试失败：'+e.message;c.className='chip bad'}}
+$('#cAcc').addEventListener('click',ping);
+$('#refresh').onclick=async()=>{const b=$('#refresh');const old=b.textContent;b.disabled=true;b.textContent='刷新中…';
+ try{const j=await postJSON('/api/refresh',{});if(j.error){warn('刷新失败：'+j.error)}else{S.sig={};S.acctSig=null;await poll()}}
+ catch(e){warn('刷新失败：'+e.message)}finally{b.disabled=false;b.textContent=old}};
+$('#histtoggle').onclick=()=>{S.hist=!S.hist;$('#histwrap').style.display=S.hist?'block':'none';
+ $('#histtoggle').textContent=S.hist?'📜 隐藏预测历史与回测':'📜 显示预测历史与回测';
+ if(S.hist)loadHist(true)};
+$('#trmore').onclick=()=>{S.trAll=!S.trAll;renderTrades()};
+ctlMarket();ctlStock();ctlTop();ctlMon();ctlPosTab();nav();
+$('#mkt-coin').style.display=(S.mtop==='stock')?'none':'block';
+$('#mkt-stock').style.display=(S.mtop==='stock')?'block':'none';
+mc.load();loadStats();poll();whoami();
+setInterval(poll,2000);setInterval(()=>mc.tail(),2000);setInterval(()=>(S.mtop!=='BTCUSDT'&&S.mtop!=='ETHUSDT')&&sc.tail(),20000);setInterval(()=>mc.load(),300000);setInterval(loadStats,300000);setInterval(()=>mc.loadMarks(),60000);
+setInterval(()=>S.hist&&loadHist(true),60000);window.addEventListener('resize',()=>{mc.draw();sc.draw();if(S.state&&S.state.myacct)renderAcct()});
+</script></body></html>
+"""
