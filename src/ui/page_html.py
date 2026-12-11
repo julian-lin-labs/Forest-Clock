@@ -63,7 +63,7 @@ table td,table th{padding:6px 7px}
   const panel = document.createElement('div');
   panel.id = 'health-panel';
   panel.style = 'position:fixed;right:8px;bottom:8px;max-width:300px;max-height:60vh;overflow:auto;background:var(--card);border:1px solid var(--bd);border-radius:8px;padding:8px;font-size:12px;z-index:100;box-shadow:var(--sh);display:none';
-  panel.innerHTML = '<b>源健康</b> <button onclick="document.getElementById('health-panel').style.display='none'" style="float:right;font-size:10px;padding:0 4px">×</button><pre id="health-json" style="margin:4px 0;white-space:pre-wrap;font-size:11px"></pre>';
+  panel.innerHTML = '<b>源健康</b> <button onclick="document.getElementById(&quot;health-panel&quot;).style.display=&quot;none&quot;" style="float:right;font-size:10px;padding:0 4px">×</button><pre id="health-json" style="margin:4px 0;white-space:pre-wrap;font-size:11px"></pre>';
   document.body.appendChild(panel);
   // 显示/隐藏切换按钮加在 header
   const toggle = document.createElement('button');
@@ -224,7 +224,7 @@ class Chart{
  cone(){const st=S.state;this.note='';if(this.o.mode!=='time'||this.fc==='off'||!st||!this.bars.length)return null;
   const v=st.preds[SHORT[this.sym]+'_'+this.hz()];if(!v||v.p==null)return null;
   if(v.H>(this.bars[this.bars.length-1][6]-this.bars[0][0])*1.2){this.note=(this.hz()==='long'?'15天':'1小时')+'预测在当前区间放不下，请切换区间（15天预测请选 1个月/3个月/1年）';return null}
-  const p0=v.price0;return {t:v.t,H:v.H,p0,mu:v.mu,sig:v.sig,dir:v.dir,p:v.p,lo:p0*(1+v.q10),hi:p0*(1+v.q90),lab:HZN[this.hz()],cred:v.cred}}
+  const p0=v.price0;return {t:v.t,H:v.H,p0,mu:v.mu,sig:v.sig,dir:v.dir,p:(v.p_cal!=null?v.p_cal:v.p),lo:p0*(1+v.q10),hi:p0*(1+v.q90),lab:HZN[this.hz()],cred:v.cred}}
  draw(){const cv=this.cv,ctx=cv.getContext('2d'),dpr=window.devicePixelRatio||1,W=cv.clientWidth,H=cv.clientHeight;
   cv.width=W*dpr;cv.height=H*dpr;ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,W,H);
   const B=this.bars,st=getComputedStyle(document.documentElement),C=n=>st.getPropertyValue(n).trim(),UP=C('--up'),DN=C('--dn'),MU=C('--mu'),BD=C('--bd'),FG=C('--fg'),CARD=C('--card');
@@ -251,7 +251,7 @@ class Chart{
    const X=u=>xt(cone.t+u*cone.H);ctx.beginPath();pts.forEach(q=>ctx.lineTo(X(q[0]),Y(q[2])));[...pts].reverse().forEach(q=>ctx.lineTo(X(q[0]),Y(q[3])));ctx.closePath();ctx.globalAlpha=.2;ctx.fillStyle=cc;ctx.fill();ctx.globalAlpha=1;
    ctx.strokeStyle=cc;ctx.lineWidth=1.5;ctx.setLineDash([5,3]);ctx.beginPath();pts.forEach((q,i)=>i?ctx.lineTo(X(q[0]),Y(q[1])):ctx.moveTo(X(q[0]),Y(q[1])));ctx.stroke();ctx.setLineDash([]);
    ctx.beginPath();ctx.arc(x0,Y(cone.p0),3.5,0,7);ctx.fillStyle=cc;ctx.fill();
-   const L=[`${cone.lab}：${DIR[cone.dir]} ${fmt(Math.max(cone.p,1-cone.p)*100,0)}%`,`预期 ${sg(cone.mu*100,2)}%  区间 ${sg((cone.lo/cone.p0-1)*100,1)}~${sg((cone.hi/cone.p0-1)*100,1)}%`],bw2=Math.max(...L.map(s=>ctx.measureText(s).width))+14;
+   const L=[`${cone.lab}：${this.hz()==='long'?'参考（校准）':DIR[cone.dir]} ${fmt(Math.max(cone.p,1-cone.p)*100,0)}%`,`预期 ${sg(cone.mu*100,2)}%  区间 ${sg((cone.lo/cone.p0-1)*100,1)}~${sg((cone.hi/cone.p0-1)*100,1)}%`],bw2=Math.max(...L.map(s=>ctx.measureText(s).width))+14;
    let bx=Math.min(cw-bw2-4,Math.max(4,xt(cone.t+cone.H)-bw2)),by=Y(cone.hi)-44;if(by<pT+2)by=Y(cone.lo)+8;ctx.fillStyle=CARD;ctx.globalAlpha=.92;ctx.fillRect(bx,by,bw2,38);ctx.globalAlpha=1;ctx.strokeStyle=cc;ctx.lineWidth=1;ctx.strokeRect(bx,by,bw2,38);
    ctx.fillStyle=cc;ctx.font='bold 12px -apple-system,sans-serif';ctx.fillText(L[0],bx+7,by+16);ctx.font='11px -apple-system,sans-serif';ctx.fillStyle=FG;ctx.fillText(L[1],bx+7,by+31)}
   const yl=Y(last);ctx.fillStyle=col;ctx.fillRect(cw+1,yl-9,pR-2,18);ctx.fillStyle='#fff';ctx.fillText(fmt(last,hi<100?3:2),cw+4,yl+4);
@@ -291,15 +291,15 @@ function credChip(c){return h('span',{class:'chip '+(c.level==='high'?'ok':c.lev
 function renderCards(){const st=S.state;if(!st)return;if(!sig('cards'+S.sym,[st.preds,S.sym]))return;const root=$('#pcards');
  root.replaceChildren(...['short','long'].map(hz=>{const k=SHORT[S.sym]+'_'+hz,v=st.preds[k];
   if(!v||v.p==null)return h('div',{class:'card pc'},h('h2',{},HZN[hz]+' 预测'),h('div',{class:'sub'},'预测暂不可用（等待数据或历史不足）'));
-  const pu=v.p,l=Math.min(pu,.5)*100,w=Math.abs(pu-.5)*100,top=v.dir>0||(v.dir===0&&pu>=.5);
+  const pu=(v.p_cal!=null?v.p_cal:v.p),isLong=hz==='long',l=Math.min(pu,.5)*100,w=Math.abs(pu-.5)*100,top=v.dir>0||(v.dir===0&&pu>=.5);
   return h('div',{class:'card pc'},h('h2',{},HZN[hz]+' 预测',h('span',{class:'sub'},'截至 '+tm(v.ts)+'，每 '+Math.round(st.config.cycle/60)+' 分钟刷新')),
-   h('div',{class:'bd'},h('span',{class:'big '+dcol(v.dir)},DIR[v.dir]),h('span',{class:'lab'},(top?'上涨':'下跌')+'概率 '+fmt(Math.max(pu,1-pu)*100,1)+'%'+(v.dir===0?'（未达开仓阈值，视为观望）':''))),
+   h('div',{class:'bd'},h('span',{class:'big '+dcol(v.dir)},isLong?'参考信息':DIR[v.dir]),h('span',{class:'lab'},(isLong?'校准概率':(top?'上涨':'下跌')+'概率')+' '+fmt(Math.max(pu,1-pu)*100,1)+'%'+(isLong?'（24h历史命中34%，仅供参考）':v.dir===0?'（未达开仓阈值，视为观望）':''))),
    h('div',{class:'bar'},h('u'),h('i',{style:`left:${l}%;width:${w}%;background:${pu>=.5?'var(--up)':'var(--dn)'}`})),
    h('div',{class:'kv'},h('span',{},'预期涨跌'),h('b',{class:cls(v.mu)},sg(v.mu*100,3)+'%'),h('span',{},'80%区间'),h('span',{},sg(v.q10*100,2)+'% ~ '+sg(v.q90*100,2)+'%（'+fmt(v.price0*(1+v.q10),v.price0<100?3:0)+' ~ '+fmt(v.price0*(1+v.q90),v.price0<100?3:0)+'）'),
     h('span',{},'预测起点'),h('span',{},fmt(v.price0,v.price0<100?3:2)+' @ '+tm(v.t)),h('span',{},'到期核对'),h('span',{},tm(v.m,true)),
-    h('span',{},'波动估计'),h('span',{},'σ '+fmt(v.sig*100,2)+'%（HAR 与 EWMA 各半）')),
+    h('span',{},'波动估计'),h('span',{},'σ '+fmt(v.sig*100,2)+'%（HAR 与 EWMA 各半）'),h('span',{},'概率校准'),h('span',{},'原始 '+fmt(v.p*100,1)+'% → 校准 '+fmt(pu*100,1)+'%')),
    h('div',{style:'margin:8px 0'},credChip(v.cred),' ',h('span',{class:'chip'},'实时核对 '+(v.live.n?fmt(v.live.hit*100,0)+'%（n='+v.live.n+'，有效≈'+fmt(v.live.neff,0)+'）':'暂无'))),
-   h('div',{class:'sub'},'子模型：'+v.members.map(m=>`${m.name} ${fmt(m.p*100,0)}%（权重 ${fmt(m.w*100,0)}%）`).join('；')),
+   h('div',{class:'sub'},'子模型（原始p）：'+v.members.map(m=>`${m.name} ${fmt(m.p*100,0)}%（权重 ${fmt(m.w*100,0)}%）`).join('；')),
    h('div',{class:'sub'},'历史滚动回测（样本外）：'+(v.oos.n?`命中 ${fmt(v.oos.hit*100,1)}%，95%区间 ${fmt(v.oos.lo*100,0)}–${fmt(v.oos.hi*100,0)}%，n=${v.oos.n}（有效独立样本≈${fmt(v.oos.neff,0)}），Brier技能 ${v.oos.bss==null?'—':sg(v.oos.bss,3)}`:'—')))}))}
 function renderNews(){const st=S.state;if(!st)return;const f=S.nf||'all';const hasStk=(st.news.stock_items||[]).length>0;
  const opts=[['all','全部'],['BTC','BTC'],['ETH','ETH'],['股票','关注股']];

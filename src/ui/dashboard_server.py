@@ -345,6 +345,29 @@ def credibility(st: dict) -> dict:
     return {"level": "low", "text": f"低：样本外命中 {st['hit'] * 100:.0f}%（统计上无法区分于抛硬币）"}
 
 
+# 概率校准映射（阶段 4 子项 3）：由阶段 3 反馈报告（experiments/20261211_stage3_feedback_cc2fa6e5）
+# live 已结算分箱（平均 p → 实际上涨率）导出：先向 0.5 收缩（k=20，尾部分箱 n 小），再 PAVA 单调化。
+# 映射近乎平坦（0.47–0.50）是实测结论本身：原始 p 高段过度自信、无显著区分度。仅用于展示口径，
+# 开仓边际判定仍用原始 p（见 docs/stage3-experiment.md 校准节）。
+CALIBRATION_POINTS = [(0.17, 0.4712), (0.24, 0.4712), (0.36, 0.4712), (0.45, 0.5041),
+                      (0.55, 0.5041), (0.64, 0.5041), (0.74, 0.5041), (0.82, 0.5041)]
+
+
+def calibrate_p(p) -> float | None:
+    """原始概率 → 校准后概率（分段线性插值，端点钳制）；None 透传。"""
+    if p is None:
+        return None
+    pts = CALIBRATION_POINTS
+    if p <= pts[0][0]:
+        return pts[0][1]
+    if p >= pts[-1][0]:
+        return pts[-1][1]
+    for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
+        if x0 <= p <= x1:
+            return y0 if x1 == x0 else y0 + (y1 - y0) * (p - x0) / (x1 - x0)
+    return pts[-1][1]
+
+
 def walk_forward(ens: Ensemble, xf, c: list[float], H: int, start: int) -> dict:
     """按时间顺序：先用已成熟标签更新，再预测当前点；返回尚未成熟的预测。"""
     preds: dict[int, tuple] = {}
@@ -1507,17 +1530,25 @@ class Engine:
                 lines.append("")
                 lines.append("✅ 所有数据源正常" if zh else "✅ All data sources healthy")
 
-            # ⏱ 未来 1 小时 & 📅 未来 15 天
+            # ⏱ 未来 1 小时 & 📅 未来 15 天（子项 3：概率经校准映射展示；长线降级为参考信息）
             for hz, header in (("short", T["h1"]), ("long", T["h15"])):
                 lines.append("")
-                lines.append(header)
+                lines.append(header + (("（参考信息）" if zh else " (reference)") if hz == "long" else ""))
                 for n in ("BTC", "ETH"):
                     v = self.pred.get(f"{n}_{hz}")
                     if v:
                         cr = credibility(self.models[v["k"]].st_wf())
                         conf = confs.get(cr["level"], ("⚠️ 低信度" if zh else "⚠️ Low"))
+                        p_cal = calibrate_p(v["p"])
+                        if p_cal is None:
+                            p_cal = v["p"]
+                        if hz == "long":
+                            head = ("⚪ 参考信息（长线方向未证实）" if zh else "⚪ Reference (long direction unproven)")
+                        else:
+                            head = dirs[v["dir"]]
                         lines.append(
-                            f"• {n}：{dirs[v['dir']]} ({max(v['p'], 1 - v['p']) * 100:.0f}%)"
+                            f"• {n}：{head} (校准后{max(p_cal, 1 - p_cal) * 100:.0f}%"
+                            f"｜原始{max(v['p'], 1 - v['p']) * 100:.0f}%)"
                             f"｜{'预期' if zh else 'exp'} {v['mu'] * 100:+.2f}%"
                             f"｜{'区间' if zh else 'range'} [{v['q10'] * 100:+.1f}%, {v['q90'] * 100:+.1f}%]"
                             f"｜{conf}")
@@ -1953,7 +1984,7 @@ class Engine:
                 oos = m.st_wf()
                 base = {"oos": oos, "live": m.st_live(), "cred": credibility(oos), "label": HZ_LABEL[k.split("_")[1]]}
                 if v:
-                    base.update({"p": v["p"], "dir": v["dir"], "sig": v["sig"], "mu": v["mu"], "q10": v["q10"], "q90": v["q90"],
+                    base.update({"p": v["p"], "p_cal": calibrate_p(v["p"]), "dir": v["dir"], "sig": v["sig"], "mu": v["mu"], "q10": v["q10"], "q90": v["q90"],
                                  "price0": v["price"], "t": v["t"], "m": v["m"], "H": v["H"], "ts": v["ts"],
                                  "members": [{"name": n, "p": pp, "w": w} for n, pp, w in zip(m.names, v["ps"], v["w"])]})
                 preds[k] = base
@@ -1989,6 +2020,32 @@ class Engine:
         cal = self.db.all("SELECT k, MIN(CAST(p*10 AS INTEGER), 9) b, COUNT(*) n, AVG(y) up FROM predictions WHERE resolved=1 GROUP BY k, b ORDER BY k, b")
         return {"keys": out, "calibration": cal,
                 "wf": {k: {"stats": self.models[k].st_wf()} for k in KEYS}}
+
+    def calibration_status(self) -> dict:
+        """校准状态（子项 3）：live 已结算记录的实时分箱/Brier/命中率/覆盖率 + 冻结映射点（展示口径来源可查）。"""
+        db = getattr(self, "db", None)
+        rows = db.all("SELECT p,y,hit,cover FROM predictions WHERE resolved=1 AND src='live' AND p IS NOT NULL") if db else []
+        bins = []
+        for i in range(10):
+            lo, hi = i / 10, (i + 1) / 10
+            sel = [r for r in rows if lo <= (r["p"] or 0) < hi or (i == 9 and r["p"] == 1.0)]
+            bins.append({
+                "bucket": f"{lo:.1f}-{hi:.1f}", "n": len(sel),
+                "mean_p": round(sum(r["p"] for r in sel) / len(sel), 4) if sel else None,
+                "up_rate": round(sum(r["y"] or 0 for r in sel) / len(sel), 4) if sel else None,
+            })
+        hit_rows = [r for r in rows if r.get("hit") is not None]
+        cov_rows = [r for r in rows if r.get("cover") is not None]
+        return {
+            "n_resolved_live": len(rows),
+            "hit_rate": round(sum(r["hit"] for r in hit_rows) / len(hit_rows), 4) if hit_rows else None,
+            "brier": round(sum((r["p"] - (r["y"] or 0)) ** 2 for r in rows) / len(rows), 4) if rows else None,
+            "coverage": round(sum(r["cover"] for r in cov_rows) / len(cov_rows), 4) if cov_rows else None,
+            "bins": bins,
+            "mapping_points": CALIBRATION_POINTS,
+            "mapping_source": "stage3 feedback cc2fa6e5 live bins; shrink k=20 to 0.5 + PAVA mono",
+            "note": "校准概率仅用于看板/推送展示；开仓判定仍用原始 p。",
+        }
 
     def data_quality(self) -> dict:
         """只读：市场数据质量报告（新鲜度、缺口、重复、质量标记），不改动任何业务数据。"""
@@ -2447,6 +2504,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, eng.hist_trades(num("limit", 30)))
             if u.path == "/api/alerts":
                 return self._json(200, {"events": eng.alerts_recent(num("limit", 50), q.get("type") or None)})
+            if u.path == "/api/calibration":
+                return self._json(200, eng.calibration_status())
             if u.path in ("/api/hist/series", "/api/hist/marks"):
                 k = q.get("k", "")
                 if k not in KEYS:
