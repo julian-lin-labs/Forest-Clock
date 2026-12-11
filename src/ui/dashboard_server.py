@@ -542,6 +542,7 @@ class News:
         return sorted(self.items, key=lambda z: -abs(z["impact"]) * (1 + z["n"] * 0.1))[:3]
 
 
+SCHEMA_VERSION = 1  # 数据库结构版本（子项 4：结构变更时 +1，DB.__init__ 校验并写入 PRAGMA user_version）
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS predictions(
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, k TEXT, hz TEXT, horizon_ms INTEGER, t_pred INTEGER, matures INTEGER,
@@ -565,6 +566,20 @@ class DB:
         self.c.execute("PRAGMA journal_mode=WAL")
         self.c.execute("PRAGMA synchronous=NORMAL")
         self.c.executescript(SCHEMA)
+        # 数据库结构版本管理（子项 4）：PRAGMA user_version 记录结构版本，
+        # 打开已有库时校验，版本高于当前代码（来自未来版本）则报错拒绝启动，
+        # 版本低于当前代码（旧库）则写入新版本号（本阶段无破坏性迁移，仅记录版本）。
+        db_ver = self.c.execute("PRAGMA user_version").fetchone()[0]
+        if db_ver > SCHEMA_VERSION:
+            raise RuntimeError(
+                f"数据库结构版本 {db_ver} 高于当前代码支持的 {SCHEMA_VERSION}，拒绝启动（请升级代码或恢复兼容备份）"
+            )
+        if db_ver < SCHEMA_VERSION:
+            self.c.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+
+    @property
+    def schema_version(self) -> int:
+        return int(self.c.execute("PRAGMA user_version").fetchone()[0])
 
     def run(self, sql: str, args: tuple = ()) -> int:
         with self.lock:

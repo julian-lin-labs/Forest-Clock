@@ -425,14 +425,30 @@ def run_backfill(symbol: str, start: datetime, end: datetime, data_root: str,
     return 0
 
 
+def run_sample(symbol: str, data_root: str, thresholds: QualityThresholds | None = None,
+               days: int = 7) -> int:
+    """一键短区间回补（子项 4 最小样本数据）：回补最近 days 天（默认 7 天）历史 K 线 + 资金费率。
+
+    为阶段 2 总验收「全新环境约 10 分钟采 7 天 BTC/ETH K线+资金费」提供一键入口。
+    复用 run_backfill（K线）与 run_derivatives（资金费率），不新增业务逻辑。
+    """
+    end = utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
+    start = end - timedelta(days=max(1, days))
+    print(f"[{symbol}] 一键短区间回补：最近 {days} 天（{start.date()} ~ {end.date()}）")
+    rc = run_backfill(symbol, start, end, data_root, thresholds)
+    rc2 = run_derivatives(symbol, start, end, data_root)
+    return rc or rc2
+
+
 def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
     parser = argparse.ArgumentParser(description="Forest Clock Phase 1 数据采集入口")
     parser.add_argument("--symbol", required=True, choices=SUPPORTED_SYMBOLS)
-    parser.add_argument("--mode", required=True, choices=("live", "backfill", "derivatives"))
+    parser.add_argument("--mode", required=True, choices=("live", "backfill", "derivatives", "sample"))
     parser.add_argument("--start", help="回补起始日期 YYYY-MM-DD（mode=backfill 时必填）")
     parser.add_argument("--end", help="回补结束日期 YYYY-MM-DD（mode=backfill 时必填）")
+    parser.add_argument("--sample-days", type=int, default=7, help="mode=sample 时回补最近 N 天，默认 7")
     parser.add_argument("--data-root", default="data", help="数据存储根目录，默认 data/")
     parser.add_argument("--loop", action="store_true", help="持续运行模式（仅 mode=live 时有效）")
     parser.add_argument("--loop-max-iterations", type=int, default=None, help="仅测试用：限制循环次数")
@@ -470,6 +486,9 @@ def main(argv: list[str] | None = None) -> int:
         return run_backfill(
             args.symbol, _parse_date(args.start), _parse_date(args.end), args.data_root, thresholds
         )
+
+    if args.mode == "sample":
+        return run_sample(args.symbol, args.data_root, thresholds, days=args.sample_days)
 
     if args.mode == "derivatives":
         if not args.start or not args.end:
