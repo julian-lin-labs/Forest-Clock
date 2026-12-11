@@ -685,6 +685,17 @@ class Engine:
     def _health_status_for(self, key: str, h: dict) -> dict:
         """返回带 status 字段的健康字典：PASS/STALE/UNREACHABLE/RATE-LIMITED..."""
         now = time.time()
+        # once-off（一次性）項目不參與 stale 判定，避免啟動後永久 STALE 噪音
+        if key == "warmup":
+            ok = h.get("ok", True)
+            return {
+                "ok": ok,
+                "status": "PASS" if ok else "UNREACHABLE",
+                "err": h.get("err"),
+                "last_ok_ts": h.get("last_ok_ts"),
+                "last_err_ts": h.get("last_err_ts"),
+                "err_count": h.get("err_count", 0),
+            }
         # 匹配超时阈值：优先精确匹配，再前缀匹配
         timeout = None
         if key in self.health_timeouts:
@@ -697,12 +708,16 @@ class Engine:
         if timeout is None:
             timeout = 1800  # 默认 30 分钟
         last_ok = h.get("last_ok_ts", 0)
+        is_stale = False
         if h.get("ok") and (now - last_ok) > timeout:
-            status = "STALE"
+            is_stale = True
             ok = False
+            status = "STALE"
         else:
             status = "PASS"
             ok = h.get("ok", True)
+        if not ok and not is_stale:
+            status = "UNREACHABLE"
         return {
             "ok": ok,
             "status": status,
@@ -1148,16 +1163,18 @@ class Engine:
             else:
                 lines.append(T["calm"])
 
-            # 🔌 源健康（断流后可定位是哪个源、从什么时候开始）
-            bad = [(k, v) for k, v in self.status["health"].items() if not v.get("ok")]
-            if bad:
+            # 🔌 源健康（断流后可定位是哪个源、从什么时候开始；走 _health_status_for，把 STALE 也算进异常）
+            health_lines = []
+            for k, v in self.status["health"].items():
+                hs = self._health_status_for(k, v)
+                if not hs["ok"]:
+                    last_ok = hs.get("last_ok_ts") or 0
+                    ok_ago = int(time.time() - last_ok) if last_ok else -1
+                    health_lines.append(f"• {k}: {hs.get('err','')}（状态 {hs.get('status')}，上次成功 {ok_ago}s 前，累计失败 {hs.get('err_count',0)}）")
+            if health_lines:
                 lines.append("")
                 lines.append("⚠️ 源健康（部分异常）" if zh else "⚠️ Source health (some degraded)")
-                for k, v in bad:
-                    last_ok = v.get("last_ok_ts", 0)
-                    last_err = v.get("last_err_ts", 0)
-                    ok_ago = int(time.time() - last_ok) if last_ok else -1
-                    lines.append(f"• {k}: {v.get('err','')}（上次成功 {ok_ago}s 前，累计失败 {v.get('err_count',0)}）")
+                lines.extend(health_lines)
             else:
                 lines.append("")
                 lines.append("✅ 所有数据源正常" if zh else "✅ All data sources healthy")
