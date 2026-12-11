@@ -675,8 +675,94 @@ class Engine:
         }
         self.long_hour: dict = {}
         self.stats_cache: dict = {}
-        self.stop_flag = False
+        self._stop = threading.Event()   # 子项 5：线程生命周期统一——所有内部循环用 Event 门控
+        self._thread_registry: list[tuple[str, threading.Thread, threading.Event]] = []
+        self._thread_started: dict[str, float] = {}
         self._load()
+
+    # ---------- 子项 5：线程生命周期统一管理 ----------
+
+    @property
+    def stop_flag(self) -> bool:
+        """向后兼容：只读标志（循环/测试用）；请用 request_stop()/shutdown() 触发停止。"""
+        return self._stop.is_set()
+
+    @stop_flag.setter
+    def stop_flag(self, v: bool) -> None:
+        if v:
+            self._stop.set()
+        else:
+            self._stop.clear()
+
+    def request_stop(self) -> None:
+        """请求所有由 Engine 启动的线程停止（幂等）。"""
+        self._stop.set()
+
+    def _spawn(self, fn, name: str) -> tuple[threading.Thread, threading.Event]:
+        """注册并启动一个后台循环线程（默认 Event 门控，stop_flag/_stop 触发退出）。"""
+        ev = threading.Event()
+        self._thread_started[name] = time.time()
+        t = threading.Thread(target=fn, daemon=True, name=name)
+        self._thread_registry.append((name, t, ev))
+        t.start()
+        return t, ev
+
+    def _loop_body_once(self, ev: threading.Event, body, interval: float) -> bool:
+        """执行一轮循环体并等待 interval 秒（被 stop 或 ev 触发则立即退出循环）。
+
+        返回 True=应退出循环；循环体异常已捕获（由调用方负责健康上报）。
+        """
+        if ev.is_set() or self._stop.is_set():
+            return True
+        try:
+            body()
+        except Exception:
+            pass
+        # 分片等待（≤0.5s 一片），保证停止事件能在合理时间内被感知，不影响原间隔节奏
+        deadline = time.time() + interval
+        while time.time() < deadline:
+            if ev.is_set() or self._stop.is_set():
+                return True
+            time.sleep(min(0.5, max(0.0, deadline - time.time())))
+        return False
+
+    def thread_status(self) -> dict:
+        """当前 Engine 线程生命周期状态（/api/health 输出）。"""
+        now = time.time()
+        out = []
+        for name, t, ev in self._thread_registry:
+            if not t.is_alive():
+                state = "STOPPED"
+            elif ev.is_set() or self._stop.is_set():
+                state = "STOP_REQUESTED"
+            else:
+                state = "RUNNING"
+            out.append({"name": name, "state": state,
+                        "started_at": self._thread_started.get(name, 0.0)})
+        return {"stop_requested": self._stop.is_set(),
+                "count": len(out),
+                "threads": sorted(out, key=lambda x: x["name"])}
+
+    def shutdown(self, join_timeout: float = 2.0) -> None:
+        """统一停机入口：请求所有 Engine 线程停止并（有界）等待；幂等。"""
+        self._stop.set()
+        deadline = time.time() + max(0.0, join_timeout)
+        for name, t, ev in list(self._thread_registry):
+            ev.set()
+            t.join(timeout=max(0.0, deadline - time.time()))
+        try:
+            self.chain.stop()
+        except Exception:
+            pass
+        try:
+            self.watchlist.stop_all()
+        except Exception:
+            pass
+        try:
+            self.notify.stop()
+        except Exception:
+            pass
+        log(f"Engine.shutdown：等待完成，存活线程 {sum(1 for _, t, _ in self._thread_registry if t.is_alive())} 个")
 
     def seterr(self, k: str, v: str | None = None) -> None:
         with self.lock:
@@ -1088,7 +1174,7 @@ class Engine:
             self.status["last_cycle"] = time.time()
         self.save()
 
-    def _digest_loop(self) -> None:
+    def _digest_loop(self, ev: threading.Event | None = None) -> None:
         """独立整点推送线程。
 
         - 整点后 5~90 秒窗口内、且本小时未发，则推送一次 digest。
@@ -1096,25 +1182,29 @@ class Engine:
         - 整点摘要**电报每小时**发；**邮件每 DIGEST_EMAIL_EVERY_H 小时**发一次。
         与 cycle 解耦，避免 warm_up/cycle 时机漂移导致推送落在非整点（如 11:07）。
         """
-        while not self.stop_flag:
-            try:
-                now = time.time()
-                lt = time.localtime(now)
-                hour_bucket = int(now // 3600)
-                in_dnd = Notifier._in_quiet_hours(datetime.now())
-                # 整点后 5 秒起、90 秒内，且本小时尚未推送；DND 时段整体跳过
-                if (not in_dnd and lt.tm_min == 0 and 5 <= lt.tm_sec <= 90
-                        and hour_bucket != self.last_digest_hour):
-                    self.last_digest_hour = hour_bucket
-                    # 邮件按 DIGEST_EMAIL_EVERY_H 小时节流；电报每小时
-                    send_email = (DIGEST_EMAIL_EVERY_H <= 1
-                                  or lt.tm_hour % DIGEST_EMAIL_EVERY_H == 0)
-                    self.notify.send(self.digest(), email=send_email)
-                self.sethealth("digest", True)
-            except Exception as e:
-                self.sethealth("digest", False, f"{type(e).__name__}: {str(e)[:80]}")
-                log(f"整点推送异常：{type(e).__name__}: {str(e)[:80]}")
-            time.sleep(15)
+        ev = ev or threading.Event()
+        while not self._stop.is_set():
+            if self._loop_body_once(ev, self._digest_once, 15):
+                break
+
+    def _digest_once(self) -> None:
+        try:
+            now = time.time()
+            lt = time.localtime(now)
+            hour_bucket = int(now // 3600)
+            in_dnd = Notifier._in_quiet_hours(datetime.now())
+            # 整点后 5 秒起、90 秒内，且本小时尚未推送；DND 时段整体跳过
+            if (not in_dnd and lt.tm_min == 0 and 5 <= lt.tm_sec <= 90
+                    and hour_bucket != self.last_digest_hour):
+                self.last_digest_hour = hour_bucket
+                # 邮件按 DIGEST_EMAIL_EVERY_H 小时节流；电报每小时
+                send_email = (DIGEST_EMAIL_EVERY_H <= 1
+                              or lt.tm_hour % DIGEST_EMAIL_EVERY_H == 0)
+                self.notify.send(self.digest(), email=send_email)
+            self.sethealth("digest", True)
+        except Exception as e:
+            self.sethealth("digest", False, f"{type(e).__name__}: {str(e)[:80]}")
+            log(f"整点推送异常：{type(e).__name__}: {str(e)[:80]}")
 
     def digest(self) -> str:
         zh = DIGEST_LANG != "en"
@@ -1341,20 +1431,24 @@ class Engine:
                                      f"来源：{'、'.join(n['src'])}\n{n['link']}")
 
     # ---------- 后台线程 ----------
-    def _news_loop(self) -> None:
-        while not self.stop_flag:
+    def _news_loop(self, ev: threading.Event | None = None) -> None:
+        ev = ev or threading.Event()
+        while not self._stop.is_set():
+            if self._loop_body_once(ev, self._news_once, NEWS_SEC):
+                break
+
+    def _news_once(self) -> None:
+        try:
+            self.news.refresh()
             try:
-                self.news.refresh()
-                try:
-                    self.news.refresh_stocks(self.stock_list())
-                except Exception:
-                    pass
-                self.news_alerts()
-                self.sethealth("news", True)
-            except Exception as e:
-                self.sethealth("news", False, f"{type(e).__name__}: {str(e)[:80]}")
-                log(f"资讯刷新异常：{type(e).__name__}")
-            time.sleep(NEWS_SEC)
+                self.news.refresh_stocks(self.stock_list())
+            except Exception:
+                pass
+            self.news_alerts()
+            self.sethealth("news", True)
+        except Exception as e:
+            self.sethealth("news", False, f"{type(e).__name__}: {str(e)[:80]}")
+            log(f"资讯刷新异常：{type(e).__name__}")
 
     def stock_list(self) -> list[str]:
         """当前关注股票列表（用户可增删；空则回退默认种子）。"""
@@ -1455,15 +1549,19 @@ class Engine:
         self.mypos.set(data)
         return {"ok": True}
 
-    def _equity_loop(self) -> None:
+    def _equity_loop(self, ev: threading.Event | None = None) -> None:
         """后台每 60s 记录一次总资产快照（供总资产曲线）。"""
-        while not self.stop_flag:
-            try:
-                self.snapshot_equity()
-                self.sethealth("equity", True)
-            except Exception:
-                self.sethealth("equity", False, "snapshot_equity 失败")
-            time.sleep(60)
+        ev = ev or threading.Event()
+        while not self._stop.is_set():
+            if self._loop_body_once(ev, self._equity_once, 60):
+                break
+
+    def _equity_once(self) -> None:
+        try:
+            self.snapshot_equity()
+            self.sethealth("equity", True)
+        except Exception:
+            self.sethealth("equity", False, "snapshot_equity 失败")
 
     def snapshot_equity(self) -> None:
         """后台定时记录总资产快照（供总资产曲线）。仅在账户有本金时记录。"""
@@ -1480,44 +1578,53 @@ class Engine:
         data["equity_history"] = hist[-2000:]
         self.mypos.set(data)
 
-    def _stock_loop(self) -> None:
-        while not self.stop_flag:
-            any_err = False
-            for s in self.stock_list():
-                try:
-                    d = self.yh.chart(s, "1d", ttl=45)
-                    price, prev = d["price"], d["prev"]
-                    with self.lock:
-                        self.stock_q[s] = {"price": price, "prev": prev, "open_now": d["open_now"],
-                                           "chg_pct": (price / prev - 1) * 100 if price and prev else None,
-                                           "spark": [b[4] for b in d["bars"]][-80:], "ts": time.time(), "err": ""}
-                    if price:
-                        self._stock_fast_alert(s, price)
-                except Exception as e:
-                    any_err = True
-                    with self.lock:
-                        self.stock_q.setdefault(s, {"price": None, "prev": None, "chg_pct": None, "spark": [], "open_now": False})
-                        self.stock_q[s]["err"] = str(e)[:60]
-                time.sleep(0.6)
-            if any_err:
-                self.sethealth("stocks", False, "部分股票抓取失败")
-            else:
-                self.sethealth("stocks", True)
-            time.sleep(45)
+    def _stock_loop(self, ev: threading.Event | None = None) -> None:
+        ev = ev or threading.Event()
+        while not self._stop.is_set():
+            if self._loop_body_once(ev, self._stock_once, 45):
+                break
 
-    def _cycle_loop(self) -> None:
-        while not self.stop_flag:
+    def _stock_once(self) -> None:
+        any_err = False
+        for s in self.stock_list():
             try:
-                if not self.hist5:
-                    self.warm_up()
-                if self.hist5:
-                    self.cycle()
-                    self.sethealth("cycle", True)
+                d = self.yh.chart(s, "1d", ttl=45)
+                price, prev = d["price"], d["prev"]
+                with self.lock:
+                    self.stock_q[s] = {"price": price, "prev": prev, "open_now": d["open_now"],
+                                       "chg_pct": (price / prev - 1) * 100 if price and prev else None,
+                                       "spark": [b[4] for b in d["bars"]][-80:], "ts": time.time(), "err": ""}
+                if price:
+                    self._stock_fast_alert(s, price)
             except Exception as e:
-                self.sethealth("cycle", False, f"{type(e).__name__}: {str(e)[:80]}")
-                log(f"预测周期异常：{type(e).__name__}: {str(e)[:100]}")
+                any_err = True
+                with self.lock:
+                    self.stock_q.setdefault(s, {"price": None, "prev": None, "chg_pct": None, "spark": [], "open_now": False})
+                    self.stock_q[s]["err"] = str(e)[:60]
+            time.sleep(0.6)
+        if any_err:
+            self.sethealth("stocks", False, "部分股票抓取失败")
+        else:
+            self.sethealth("stocks", True)
+
+    def _cycle_loop(self, ev: threading.Event | None = None) -> None:
+        ev = ev or threading.Event()
+        while not self._stop.is_set():
             t = time.time()
-            time.sleep(max(5.0, (t // CYCLE_SEC + 1) * CYCLE_SEC + 8 - t))
+            interval = max(5.0, (t // CYCLE_SEC + 1) * CYCLE_SEC + 8 - t)
+            if self._loop_body_once(ev, self._cycle_once, interval):
+                break
+
+    def _cycle_once(self) -> None:
+        try:
+            if not self.hist5:
+                self.warm_up()
+            if self.hist5:
+                self.cycle()
+                self.sethealth("cycle", True)
+        except Exception as e:
+            self.sethealth("cycle", False, f"{type(e).__name__}: {str(e)[:80]}")
+            log(f"预测周期异常：{type(e).__name__}: {str(e)[:100]}")
 
     def run(self) -> None:
         try:
@@ -1531,11 +1638,11 @@ class Engine:
         self.tick()
         self.sethealth("market_tick", True)
         for fn, name in ((self._news_loop, "news"), (self._cycle_loop, "cycle"), (self._stock_loop, "stocks"), (self._digest_loop, "digest")):
-            threading.Thread(target=fn, daemon=True, name=name).start()
-        threading.Thread(target=self._equity_loop, daemon=True, name="equity").start()
+            self._spawn(fn, name)  # 注册到线程注册表，带独立停止 Event
+        self._spawn(self._equity_loop, "equity")
         # watchlist 在构造时已启动所有已关注地址的后台采集线程
-        self.chain.start()   # 链上地址监控后台线程
-        while not self.stop_flag:
+        self.chain.start()   # 链上地址监控后台线程（stop() 时由 shutdown() 统一停止）
+        while not self._stop.is_set():
             try:
                 self.tick()
                 self.sethealth("market_tick", True)
@@ -2014,7 +2121,8 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/api/health":
                 health = {k: eng._health_status_for(k, v) for k, v in eng.status["health"].items()}
                 return self._json(200, {"phase": eng.status["phase"], "last_cycle": eng.status["last_cycle"],
-                                        "errors": eng.status["errors"], "health": health})
+                                        "errors": eng.status["errors"], "health": health,
+                                        "threads": eng.thread_status()})
             if u.path == "/api/data_quality":
                 return self._json(200, eng.data_quality())
             if u.path == "/api/state":
@@ -2425,7 +2533,7 @@ def main() -> None:
     except KeyboardInterrupt:
         pass
     finally:
-        eng.stop_flag = True
+        eng.shutdown(join_timeout=3.0)   # 统一停机：置 stop + join Engine 线程 + 停 chain/watchlist/notifier
         eng.save()
         srv.server_close()
 

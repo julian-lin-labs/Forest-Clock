@@ -62,13 +62,32 @@ class Notifier:
         self.email_to = EMAIL_TO
         self.last_ok, self.last_err = 0.0, "" if self.enabled else "未配置（运行 --setup-telegram）"
         self.wx_last_ok, self.wx_last_err = 0.0, "" if self.weixin_target else "未配置（TB_WEIXIN_TARGET 为空）"
-        self.em_last_ok, self.em_last_err = 0.0, "" if self.email_ok else "未配置（缺 ~/.forest-clock/resend.env RESEND_API_KEY）"
+        self.em_last_ok, self.em_last_err = 0.0, ("" if self.email_ok else "未配置（缺 ~/.forest-clock/resend.env RESEND_API_KEY）")
+        self._stop = threading.Event()  # 子项 5：worker 生命周期统一
+        self._threads: list[threading.Thread] = []
         if self.enabled:
-            threading.Thread(target=self._worker, daemon=True, name="telegram").start()
+            self._spawn(self._worker, "telegram")
         if self.weixin_target:
-            threading.Thread(target=self._weixin_worker, daemon=True, name="weixin").start()
+            self._spawn(self._weixin_worker, "weixin")
         if self.email_ok:
-            threading.Thread(target=self._email_worker, daemon=True, name="email").start()
+            self._spawn(self._email_worker, "email")
+
+    def _spawn(self, fn, name: str) -> threading.Thread:
+        t = threading.Thread(target=fn, daemon=True, name=name)
+        self._threads.append(t)
+        t.start()
+        return t
+
+    def stop(self, join_timeout: float = 2.0) -> None:
+        """请求停止所有通知 worker 并（可选）等待退出。幂等。"""
+        self._stop.set()
+        for t in self._threads:
+            if t.is_alive() and t is not threading.current_thread():
+                t.join(timeout=join_timeout)
+
+    @property
+    def threads_alive(self) -> int:
+        return sum(1 for t in self._threads if t.is_alive())
 
     @staticmethod
     def _load() -> tuple[str, str]:
@@ -134,8 +153,11 @@ class Notifier:
         凭据读 ~/.forest-clock/resend.env（RESEND_API_KEY/FROM/TO），绝不进仓库。
         """
         import urllib.request as _ur
-        while True:
-            text = self.eq.get()
+        while not self._stop.is_set():
+            try:
+                text = self.eq.get(timeout=0.5)
+            except queue.Empty:
+                continue
             cfg = {}
             try:
                 for line in (Path.home() / ".forest-clock" / "resend.env").read_text(encoding="utf-8").splitlines():
@@ -178,8 +200,11 @@ class Notifier:
     def _weixin_worker(self) -> None:
         """微信通道：走本机 `hermes send --to <target>`（Hermes gateway 凭据），不直连 iLink。"""
         hermes = os.environ.get("HERMES_BIN") or "hermes"
-        while True:
-            text = self.wq.get()
+        while not self._stop.is_set():
+            try:
+                text = self.wq.get(timeout=0.5)
+            except queue.Empty:
+                continue
             for _ in range(3):
                 try:
                     r = subprocess.run([hermes, "send", "--to", self.weixin_target, text],
@@ -199,8 +224,11 @@ class Notifier:
             time.sleep(1.1)
 
     def _worker(self) -> None:
-        while True:
-            text = self.q.get()
+        while not self._stop.is_set():
+            try:
+                text = self.q.get(timeout=0.5)
+            except queue.Empty:
+                continue
             for _ in range(3):
                 try:
                     tg_call(self.token, "sendMessage", {"chat_id": self.chat, "text": text, "disable_web_page_preview": "true"})

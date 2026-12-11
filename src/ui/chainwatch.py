@@ -215,12 +215,25 @@ class ChainWatch:
             self._stop.wait(self.poll_sec)
 
     def start(self) -> threading.Thread:
-        t = threading.Thread(target=self.run, daemon=True, name="chainwatch")
-        t.start()
-        return t
+        self._thread = threading.Thread(target=self.run, daemon=True, name="chainwatch")
+        self._thread.start()
+        return self._thread
 
-    def stop(self) -> None:
+    def stop(self, join_timeout: float = 2.0) -> None:
+        """请求停止并（可选）等待线程退出；随后关闭 SQLite 连接。幂等。"""
         self._stop.set()
+        t = getattr(self, "_thread", None)
+        if t and t.is_alive() and t is not threading.current_thread():
+            t.join(timeout=join_timeout)
+        try:
+            self._db.close()
+        except Exception:
+            pass
+
+    @property
+    def thread_alive(self) -> bool:
+        t = getattr(self, "_thread", None)
+        return bool(t and t.is_alive())
 
     def get_snapshot(self) -> dict:
         with self._lock:
