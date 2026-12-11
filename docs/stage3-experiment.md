@@ -45,3 +45,33 @@ cd ~/forest-clock
   报告的 `overfit_hints`（多重比较校正、一致性、环境依赖）是提示层，不替代这一纪律。
 - 同一数据上反复尝试多种策略/参数时，假阳性风险按比较组数放大（报告里的
   Bonferroni α=0.05/m），样本外结论要连同 m 一起读。
+
+## 告警/预测反馈报告（阶段 3 子项 4）
+
+```bash
+cd ~/forest-clock
+.venv/bin/python scripts/run_alert_feedback.py --db-path data/dashboard/history.db \
+    [--symbols BTCUSDT,ETHUSDT] [--as-of 2026-12-11T15:11:00Z] \
+    [--horizons-min 15,60,240,1440] [--dedup-window-min 60] [--out-dir experiments]
+```
+
+产出 `experiments/<YYYYMMDD>_stage3_feedback_<hash8>.json|md`，核心逻辑在
+`src/research/alert_feedback.py`（纯函数）。口径要点：
+
+- 反馈对象是已落盘的线上预测记录（`predictions` 表，`src='live'`）与模拟成交
+  （`trades` 表），前向价格走 Binance 公开 1m K 线（只取已收盘根）逐条算
+  t+15m/1h/4h/24h 实际收益，给出命中率、误报率、平均方向收益。本地 Clean
+  数据根（`data/ingest`，止于 2026-12-06）与 live 预测起始（2026-12-09）零
+  重叠，不用本地根冒充前向价格。
+- `src='warm'` 是启动时登记的历史滚动回测预测，严格分开、只作校准对照并
+  标注「非线上」；不拿回测结果冒充线上表现。概率校准只对已结算记录算
+  （等宽分箱平均 p vs 实际上涨率、Brier、自身 horizon 命中率、区间覆盖率）。
+- 重复率按「同 k 同方向、距上一条 ≤ 窗口（默认 60 分钟）」计；预测按周期
+  重新登记会使该率偏高，读数时连同 by_k 拆解一起看。
+- 已知缺口如实标注在报告 `gaps`：`alerts` 表只有每个 key 的最后触发时间
+  （哈希 key、无事件级历史），告警级逐条前向统计无数据可算；long 周期
+  （15 天）未到期，其自身 horizon 结算为空缺，表中 15m–24h 是价格序列
+  前向评估，与到期结算口径分开。
+- 可复现：`--as-of` 给定快照时刻后记录按 `t_pred/trades.ts <= as-of` 过滤、
+  价格只拉 as-of 前已收盘根，相同 as-of 双跑数据哈希与数值一致（仅
+  `generated_at` 不同）；报告带数据哈希、配置哈希与生成时 Git commit。

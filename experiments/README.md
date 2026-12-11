@@ -8,6 +8,7 @@
 | 文件 | 内容 | 数据窗口 | 生成时 commit |
 |---|---|---|---|
 | `20261211_stage3_experiment_dc4152e4.md` / `.json` | 统一实验报告：全区间 + 滚动验证 + 跨 regime 三口径，含数据哈希/配置哈希/多重比较提示；`charts/stage3_dc4152e4_*.svg` 为对应图表 | BTC/ETH 各 5211 根 1m K 线（2026-12-02T11:58:59Z ~ 2026-12-06T06:40:59Z）+ 各 395 条资金费 | `cff783c` |
+| `20261211_stage3_feedback_cc2fa6e5.md` / `.json` | 告警/预测反馈报告（子项 4）：live 预测 t+15m/1h/4h/24h 前向命中与误报、重复率、已结算概率校准（Brier/覆盖率）、模拟成交结算；warm 仅作非线上对照，alerts 事件级缺口见报告 `gaps` | predictions 1878 条（live=1593，2026-12-09~12-11）+ trades 99 条 + BTC/ETH 各 3561 根 1m 前向价格（as-of 2026-12-11T15:11:00Z） | `0ba2522` |
 
 重新生成：`.venv/bin/python scripts/run_experiment.py --data-root data/ingest --out-dir experiments`
 （同数据同配置重复运行，数值字段逐字节一致，仅 `generated_at` 不同。）
