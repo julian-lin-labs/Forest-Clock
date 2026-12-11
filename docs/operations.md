@@ -78,6 +78,21 @@ PYTHONPATH=src .venv/bin/python -m run_ingest \
   对比旧冷却与新门控的推送数/重复占比/重要簇覆盖，报告入
   `experiments/*stage4_alert_replay*`。
 
+### 2.3 账户风险面板（阶段 4 子项 4，只读）
+
+- 接口 `GET /api/risk`（`Engine.risk_panel`），看板持仓页「账户风险」卡消费。
+- 聚合两条腿：策略模拟仓（4 笔内存仓位：名义=qty×现价、保证金按全额
+  名义计、浮盈、止损距离；长线无止损为 null）与手动账户
+  （`my_positions.json` 的 spot/futures：合约保证金、强平距离——逐仓
+  近似 `entry×(1∓1/lev)`，不含维持保证金率）；模拟仓无真实爆仓，
+  止损距离指模拟止损价距离，口径在响应 `note` 明示。
+- 资金费：当前费率走 Binance `premiumIndex` 公开只读接口（60s 缓存、
+  失败回退过期值或 null），预估支出 = 方向 × 名义 × 费率（正=支出、负=收入），
+  汇总 `funding_est_8h_total` 为下一结算周期口径。
+- 新鲜度：响应用 `as_of`（组装时刻）+ `stale`（`status.last_cycle`
+  距今 >2×`CYCLE_SEC` 或无周期记录时为 true）+ `sources` 逐项刷新频率标注；
+  前端以红/绿徽章展示。本面板只读，不下任何单。
+
 ### 3. 备份与恢复说明
 
 需要备份的数据分两部分：

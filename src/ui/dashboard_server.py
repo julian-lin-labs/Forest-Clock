@@ -59,6 +59,7 @@ from chainwatch import ChainWatch, format_chain_event  # noqa: E402
 from market_client import HOSTS, YRANGES, BinanceClient, Yahoo, clip, log  # noqa: E402
 from notifier import DND_START_H, DND_START_M, DND_END_H, DND_END_M, WEIXIN_TARGET, EMAIL_HOST, EMAIL_PORT, EMAIL_USER, EMAIL_PASS, EMAIL_TO, EMAIL_FROM_NAME, TG_FILE, tg_call, Notifier, setup_telegram, ENS_ETA  # noqa: E402
 from account import compute_accounts as _acct_compute_accounts, normalize_stock_list as _acct_normalize_stock_list, position_lines as _acct_position_lines  # noqa: E402
+from ingest.binance_client import BinancePublicClient as _BinancePublicClient  # noqa: E402（风险面板资金费率，只读公开接口）
 
 # 急涨急跌/回撤/整关口告警阈值
 ALERT_MOVE_PCT = float(os.environ.get("TB_ALERT_MOVE_PCT", "1.5"))
@@ -2047,6 +2048,104 @@ class Engine:
             "note": "校准概率仅用于看板/推送展示；开仓判定仍用原始 p。",
         }
 
+    def _funding_rate(self, sym: str) -> float | None:
+        """当前资金费率（Binance premiumIndex，只读），60s 缓存；失败返回过期缓存或 None（绝不抛错阻断面板）。"""
+        cache = getattr(self, "_funding_cache", None)
+        if cache is None:
+            cache = self._funding_cache = {}
+        ent = cache.get(sym)
+        now = time.time()
+        if ent and now - ent[0] < 60:
+            return ent[1]
+        try:
+            client = getattr(self, "_funding_client", None)
+            if client is None:
+                # premiumIndex 在期货域（共享客户端默认现货域名会 404/403）
+                client = self._funding_client = _BinancePublicClient(base_urls=("https://fapi.binance.com",))
+            rate = float(client.get("/fapi/v1/premiumIndex", {"symbol": sym})["lastFundingRate"])
+            cache[sym] = (now, rate)
+            return rate
+        except Exception:
+            return ent[1] if ent else None
+
+    def risk_panel(self) -> dict:
+        """账户风险面板（子项 4，只读不下单）：策略模拟仓 + 手动账户的持仓/保证金/强平(止损)距离/资金费预估。
+
+        数据来源与刷新：策略仓为内存状态（随预测周期 CYCLE_SEC 刷新）、手动账户读
+        my_positions.json + 实时价格、资金费率为 Binance premiumIndex（缓存 60s）。
+        stale 以 last_cycle 距今 >2 个周期判定；as_of 为组装时刻。
+        """
+        now = time.time()
+        with self.lock:
+            pos_copy = {k: dict(v) for k, v in self.pos.items()}
+            prices = {s: dict(p) for s, p in self.prices.items()}
+            last_cycle = self.status.get("last_cycle", 0) or 0
+        rates = {sym: self._funding_rate(sym) for sym in SYMBOLS}
+        sim = []
+        for k in KEYS:
+            p = pos_copy.get(k) or {}
+            sym = p.get("sym") or SYM[k.split("_")[0]]
+            price = (prices.get(sym) or {}).get("price") or p.get("entry") or 0
+            side, qty, entry = p.get("side", 0), p.get("qty", 0.0), p.get("entry", 0.0)
+            notional = qty * price
+            upnl = side * qty * (price - entry) if side else 0.0
+            stop = p.get("stop") or 0.0
+            stop_dist = None
+            if side and stop > 0 and price > 0:
+                stop_dist = round(((price - stop) / price * 100) if side > 0 else ((stop - price) / price * 100), 4)
+            rate = rates.get(sym)
+            fund_est = round(side * notional * rate, 4) if (side and rate is not None) else None
+            sim.append({
+                "key": k, "sym": sym, "hz": p.get("hz"), "side": side, "qty": qty,
+                "entry": entry, "price": price, "notional": round(notional, 4), "margin": round(notional, 4),
+                "upnl": round(upnl, 4), "equity": round(self.equity(p, price), 4) if p else None,
+                "stop": stop, "stop_distance_pct": stop_dist, "liq_distance_pct": None,
+                "funding_rate": rate, "funding_est_8h": fund_est,
+            })
+        manual = self.my_accounts()
+        manual_positions = []
+        for acct in ("spot", "futures"):
+            for mp in (manual.get(acct) or {}).get("positions") or []:
+                liq = mp.get("liq")
+                price = mp.get("price") or 0
+                dist = round(abs(price - liq) / price * 100, 4) if liq and price else None
+                rate = rates.get(SYM.get(mp.get("sym"), "")) if acct == "futures" else None
+                fund_est = round(mp["side"] * (mp.get("value") or 0) * rate, 4) if rate is not None else None
+                manual_positions.append({
+                    "account": acct, "sym": mp.get("sym"), "side": mp.get("side"), "qty": mp.get("qty"),
+                    "entry": mp.get("entry"), "price": price, "leverage": mp.get("leverage"),
+                    "margin": mp.get("margin"), "liq": liq, "liq_distance_pct": dist,
+                    "funding_rate": rate, "funding_est_8h": fund_est,
+                })
+        fund_vals = [x["funding_est_8h"] for x in sim + manual_positions if x["funding_est_8h"] is not None]
+        stale_sec = round(now - last_cycle, 1) if last_cycle else None
+        return {
+            "as_of": datetime.fromtimestamp(now).isoformat(),
+            "stale": stale_sec is None or stale_sec > 2 * CYCLE_SEC,
+            "stale_sec": stale_sec,
+            "last_cycle_ts": last_cycle,
+            "sim_positions": sim,
+            "manual_positions": manual_positions,
+            "manual": {
+                "spot_equity": manual["spot"]["equity"], "futures_equity": manual["futures"]["equity"],
+                "futures_margin": manual["futures"]["margin"], "wallet": manual["wallet"],
+            },
+            "funding_rates": rates,
+            "totals": {
+                "sim_notional": round(sum(x["notional"] for x in sim), 4),
+                "sim_upnl": round(sum(x["upnl"] for x in sim), 4),
+                "manual_futures_margin": manual["futures"]["margin"],
+                "funding_est_8h_total": round(sum(fund_vals), 4) if fund_vals else None,
+            },
+            "sources": [
+                {"name": "策略模拟仓位", "detail": f"内存状态，随预测周期刷新（{CYCLE_SEC}s）", "refresh_sec": CYCLE_SEC},
+                {"name": "手动账户", "detail": "my_positions.json + 实时价格", "refresh_sec": None},
+                {"name": "资金费率", "detail": "Binance premiumIndex 公开接口，缓存 60s；预估为下一结算周期口径", "refresh_sec": 60},
+                {"name": "行情/周期", "detail": "status.last_cycle；距今 >2 周期标记 stale", "refresh_sec": CYCLE_SEC},
+            ],
+            "note": "只读面板，不下单。模拟仓位无真实爆仓：止损距离指模拟止损价距离（长线无止损为 null）；手动合约强平价为逐仓近似（不含维持保证金率）；资金费预估正值=预计支出、负值=预计收入。",
+        }
+
     def data_quality(self) -> dict:
         """只读：市场数据质量报告（新鲜度、缺口、重复、质量标记），不改动任何业务数据。"""
         now = time.time()
@@ -2506,6 +2605,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, {"events": eng.alerts_recent(num("limit", 50), q.get("type") or None)})
             if u.path == "/api/calibration":
                 return self._json(200, eng.calibration_status())
+            if u.path == "/api/risk":
+                return self._json(200, eng.risk_panel())
             if u.path in ("/api/hist/series", "/api/hist/marks"):
                 k = q.get("k", "")
                 if k not in KEYS:

@@ -167,6 +167,7 @@ table td,table th{padding:6px 7px}
  <div class="card"><h2>软件模拟仓（4 笔：BTC/ETH × 短线/长线，各本金 10,000 USDT，仅模拟）</h2>
   <div class="seg" id="ptab" style="margin-bottom:10px"></div>
   <div class="pos" id="pos"></div></div>
+ <div class="card"><h2>账户风险（只读）</h2><div id="riskbody" class="sub">加载中…</div></div>
  <div class="card"><button class="btn" id="histtoggle">📜 显示预测历史与回测</button>
   <span class="sub">（点开才加载，默认隐藏）</span></div>
  <div id="histwrap" style="display:none">
@@ -486,8 +487,16 @@ async function renderPos(){const st=S.state;if(!st)return;const P=st.positions,e
   h('span',{},'成本模型'),h('span',{},'往返 '+fmt(st.config.cost_rt*100,2)+'%，'+(st.config.strict?'严格模式（预期收益低于成本不开仓）':'主动模式（信号达标即开仓，成本照计）')));
  const shown=S.posTab==='all'?P:P.filter(p=>p.hz===S.posTab);
  $('#pos').replaceChildren(...shown.map(posCard));ctlPosTab();
- renderAcct();
+ renderAcct();renderRisk();
  try{S.trades=await api('/api/hist/trades?limit=30');renderTrades()}catch(e){}}
+async function renderRisk(){try{const r=await api('/api/risk');const b=$('#riskbody');if(!b)return;
+ const pct=v=>v==null?'—':fmt(v,2)+'%';
+ const lines=[h('div',{},h('span',{class:'chip '+(r.stale?'bad':'ok')},(r.stale?'数据可能过期':'数据新鲜')+' · as_of '+r.as_of+(r.stale_sec!=null?'（距上周期 '+fmt(r.stale_sec,0)+'s）':'')),h('span',{class:'sub'},' '+r.note))];
+ lines.push(h('div',{},h('b',{},'汇总：'),'模拟名义 '+fmt(r.totals.sim_notional,0)+' U · 浮盈 '+fmt(r.totals.sim_upnl,2)+' U · 手动合约保证金 '+fmt(r.totals.manual_futures_margin,2)+' U · 资金费预估(8h) '+(r.totals.funding_est_8h_total==null?'—':sg(r.totals.funding_est_8h_total,2)+' U')));
+ for(const p of r.sim_positions)lines.push(h('div',{},p.key+'：'+(p.side>0?'多':p.side<0?'空':'空仓')+' 名义 '+fmt(p.notional,0)+' U · 浮盈 '+sg(p.upnl,2)+' U · 止损距离 '+(p.stop_distance_pct==null?'—（无止损）':pct(p.stop_distance_pct))+' · 资金费预估 '+(p.funding_est_8h==null?'—':sg(p.funding_est_8h,2)+' U')));
+ for(const p of r.manual_positions)lines.push(h('div',{},'手动'+(p.account==='futures'?'合约':'现货')+' '+p.sym+'：'+(p.side>0?'多':'空')+' '+fmt(p.qty,4)+' · 保证金 '+fmt(p.margin,2)+' U · 强平距离 '+(p.liq_distance_pct==null?'—':pct(p.liq_distance_pct))+' · 资金费预估 '+(p.funding_est_8h==null?'—':sg(p.funding_est_8h,2)+' U')));
+ lines.push(h('div',{class:'sub'},r.sources.map(s=>s.name+'：'+s.detail).join('；')));
+ b.replaceChildren(...lines)}catch(e){const b=$('#riskbody');if(b)b.textContent='风险数据加载失败：'+e.message}}
 function renderTrades(){const rows=S.trades||[],shown=S.trAll?rows:rows.slice(0,5);
  $('#trades').replaceChildren(h('tr',{},...['时间','仓位','方向','开仓','平仓','净盈亏','原因','持有'].map(x=>h('th',{},x))),...shown.map(t=>h('tr',{},h('td',{},tm(t.ts,true)),h('td',{},KEYN[t.k]),h('td',{},t.side>0?'多':'空'),h('td',{},fmt(t.entry)),h('td',{},fmt(t.exit)),h('td',{class:cls(t.pnl)},sg(t.pnl)+' U'),h('td',{},t.reason),h('td',{},fmt(t.held_h,1)+'h'))));
  $('#trsum').textContent=rows.length?('共 '+rows.length+' 笔'):'';
