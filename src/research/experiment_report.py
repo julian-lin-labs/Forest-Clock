@@ -168,6 +168,12 @@ def _strategy_section(symbol: str, name: str, signal_fn, bars, funding,
         )
     hints.extend(regime.notes)
 
+    equity_curve = []
+    running = 0.0
+    for t in full.trades:
+        running += t.net_pnl(assumptions)
+        equity_curve.append({"time": t.exit_time.isoformat(), "cum_net_pnl": running})
+
     return {
         "full": {
             "trades": full.trade_count,
@@ -176,6 +182,7 @@ def _strategy_section(symbol: str, name: str, signal_fn, bars, funding,
             "total_cost": full.total_cost,
             "total_net_pnl": full.total_net_pnl,
             "win_rate_test": _test_to_dict(full_win_test),
+            "equity_curve": equity_curve,
         },
         "rolling": {
             "window_hours": window.total_seconds() / 3600.0,
@@ -278,6 +285,90 @@ def build_experiment_report(
     }
 
 
+def chart_filename(report: dict, symbol: str, strategy: str) -> str:
+    """单个 品种×策略 图表的相对路径（文件名带合并数据哈希，与报告一一对应）。"""
+    return f"charts/stage3_{report['combined_data_hash'][:8]}_{symbol.lower()}_{strategy}.svg"
+
+
+def render_strategy_chart(symbol: str, strategy: str, equity_curve: list[dict],
+                            per_regime: dict) -> str:
+    """纯标准库 SVG：上半累计净收益曲线（全区间按成交顺序），下半 regime 净收益柱状。
+
+    确定性渲染（无随机、无时间戳）：相同输入必得相同字符串。无成交/全零时
+    降级为带文字说明的空图，不抛异常。
+    """
+    from xml.sax.saxutils import escape
+
+    W, H = 720, 460
+    curve_x0, curve_x1, curve_y0, curve_y1 = 60, 700, 46, 210
+    bar_x0, bar_y0, bar_y1 = 60, 300, 420
+    parts = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" '
+        f'viewBox="0 0 {W} {H}" role="img">',
+        f"<title>{escape(symbol)} / {escape(strategy)} 累计净收益与 regime 对比</title>",
+        f'<rect x="0" y="0" width="{W}" height="{H}" fill="#ffffff"/>',
+        f'<text x="{curve_x0}" y="22" font-size="15" font-family="sans-serif">'
+        f"{escape(symbol)} / {escape(strategy)} 累计净收益（按成交顺序）</text>",
+    ]
+
+    values = [float(p["cum_net_pnl"]) for p in equity_curve]
+    if values:
+        lo, hi = min(0.0, min(values)), max(0.0, max(values))
+        if hi == lo:
+            hi = lo + 1.0
+        pad = (hi - lo) * 0.05
+        lo -= pad
+        hi += pad
+
+        def y_of(v: float) -> float:
+            return curve_y1 - (v - lo) / (hi - lo) * (curve_y1 - curve_y0)
+
+        zero_y = y_of(0.0)
+        parts.append(
+            f'<line x1="{curve_x0}" y1="{zero_y:.1f}" x2="{curve_x1}" y2="{zero_y:.1f}" '
+            f'stroke="#999999" stroke-dasharray="4 3"/>')
+        if len(values) == 1:
+            parts.append(
+                f'<circle cx="380" cy="{y_of(values[0]):.1f}" r="3" fill="#1565c0"/>')
+        else:
+            pts = " ".join(
+                f"{curve_x0 + i * (curve_x1 - curve_x0) / (len(values) - 1):.1f},{y_of(v):.1f}"
+                for i, v in enumerate(values))
+            parts.append(
+                f'<polyline points="{pts}" fill="none" stroke="#1565c0" stroke-width="1.6"/>')
+        parts.append(
+            f'<text x="{curve_x0}" y="{curve_y1 + 16}" font-size="11" font-family="sans-serif">'
+            f"末值 {values[-1]:.2f}（{len(values)} 笔）</text>")
+    else:
+        parts.append(
+            f'<text x="{curve_x0}" y="130" font-size="13" font-family="sans-serif">无成交，曲线为空</text>')
+
+    parts.append(
+        f'<text x="{bar_x0}" y="262" font-size="15" font-family="sans-serif">'
+        "各 regime 净收益（全区间口径分组对比，非连续净值）</text>")
+    reg_values = [float(per_regime[r]["total_net_pnl"]) for r in REGIMES]
+    max_abs = max((abs(v) for v in reg_values), default=0.0) or 1.0
+    slot = (700 - bar_x0) / len(REGIMES)
+    zero_bar_y = bar_y0 + 60
+    parts.append(
+        f'<line x1="{bar_x0}" y1="{zero_bar_y}" x2="700" y2="{zero_bar_y}" stroke="#999999"/>')
+    for i, (reg, v) in enumerate(zip(REGIMES, reg_values)):
+        bh = abs(v) / max_abs * 55
+        x = bar_x0 + i * slot + slot * 0.2
+        y = zero_bar_y - bh if v >= 0 else zero_bar_y
+        color = "#2e7d32" if v >= 0 else "#c62828"
+        parts.append(
+            f'<rect x="{x:.1f}" y="{y:.1f}" width="{slot * 0.6:.1f}" height="{bh:.1f}" fill="{color}"/>')
+        parts.append(
+            f'<text x="{x + slot * 0.3:.1f}" y="{bar_y1 + 16}" font-size="11" '
+            f'text-anchor="middle" font-family="sans-serif">{escape(reg)}</text>')
+        parts.append(
+            f'<text x="{x + slot * 0.3:.1f}" y="{(y - 4) if v >= 0 else (y + bh + 13):.1f}" '
+            f'font-size="11" text-anchor="middle" font-family="sans-serif">{v:.2f}</text>')
+    parts.append("</svg>")
+    return "\n".join(parts)
+
+
 def build_experiment_markdown(report: dict) -> str:
     """把统一报告渲染成 Markdown（确定性渲染：字段排序固定、无随机内容）。"""
     cfg = report["config"]
@@ -310,6 +401,8 @@ def build_experiment_markdown(report: dict) -> str:
             f, r = s["full"], s["rolling"]
             lines += [
                 f"### {name}",
+                "",
+                f"![{symbol} {name} 累计净收益与 regime 对比]({chart_filename(report, symbol, name)})",
                 "",
                 f"- 全区间：成交 {f['trades']} 次，毛收益 {f['total_gross_pnl']:.4f}，"
                 f"总成本 {f['total_cost']:.4f}，净收益 {f['total_net_pnl']:.4f}",

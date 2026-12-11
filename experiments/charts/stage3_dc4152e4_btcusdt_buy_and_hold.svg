@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="460" viewBox="0 0 720 460" role="img">
+<title>BTCUSDT / buy_and_hold 累计净收益与 regime 对比</title>
+<rect x="0" y="0" width="720" height="460" fill="#ffffff"/>
+<text x="60" y="22" font-size="15" font-family="sans-serif">BTCUSDT / buy_and_hold 累计净收益（按成交顺序）</text>
+<line x1="60" y1="53.5" x2="700" y2="53.5" stroke="#999999" stroke-dasharray="4 3"/>
+<circle cx="380" cy="202.5" r="3" fill="#1565c0"/>
+<text x="60" y="226" font-size="11" font-family="sans-serif">末值 -16319.74（1 笔）</text>
+<text x="60" y="262" font-size="15" font-family="sans-serif">各 regime 净收益（全区间口径分组对比，非连续净值）</text>
+<line x1="60" y1="360" x2="700" y2="360" stroke="#999999"/>
+<rect x="92.0" y="360.0" width="96.0" height="34.3" fill="#c62828"/>
+<text x="140.0" y="436" font-size="11" text-anchor="middle" font-family="sans-serif">trend_high_vol</text>
+<text x="140.0" y="407.3" font-size="11" text-anchor="middle" font-family="sans-serif">-9946.37</text>
+<rect x="252.0" y="360.0" width="96.0" height="40.5" fill="#c62828"/>
+<text x="300.0" y="436" font-size="11" text-anchor="middle" font-family="sans-serif">trend_low_vol</text>
+<text x="300.0" y="413.5" font-size="11" text-anchor="middle" font-family="sans-serif">-11743.63</text>
+<rect x="412.0" y="360.0" width="96.0" height="28.6" fill="#c62828"/>
+<text x="460.0" y="436" font-size="11" text-anchor="middle" font-family="sans-serif">range_high_vol</text>
+<text x="460.0" y="401.6" font-size="11" text-anchor="middle" font-family="sans-serif">-8293.31</text>
+<rect x="572.0" y="360.0" width="96.0" height="55.0" fill="#c62828"/>
+<text x="620.0" y="436" font-size="11" text-anchor="middle" font-family="sans-serif">range_low_vol</text>
+<text x="620.0" y="428.0" font-size="11" text-anchor="middle" font-family="sans-serif">-15958.85</text>
+</svg>

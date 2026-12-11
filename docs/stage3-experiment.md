@@ -13,6 +13,8 @@ cd ~/forest-clock
 
 产出两份文件（文件名含合并数据哈希前 8 位）：
 `experiments/<YYYYMMDD>_stage3_experiment_<hash8>.json|md`
+另在 `experiments/charts/` 下按「品种×策略」生成 SVG 图表
+（累计净收益曲线 + regime 净收益柱状，纯标准库生成），MD 里引用同名文件。
 
 ## 报告回答什么
 

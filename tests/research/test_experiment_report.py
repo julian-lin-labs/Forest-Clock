@@ -13,6 +13,7 @@ from research.experiment_report import (
     build_experiment_markdown,
     build_experiment_report,
     compute_data_hash,
+    render_strategy_chart,
 )
 from research.regime import REGIMES, RegimeConfig
 
@@ -100,6 +101,20 @@ def test_empty_bars_report_builds_without_crash():
     assert sec["data"]["n_bars"] == 0
     hints = sec["strategies"]["buy_and_hold"]["overfit_hints"]
     assert any("样本过少" in h for h in hints)
+
+
+def test_chart_svg_deterministic_and_empty_safe():
+    report = _report(_trending(400))
+    s = report["symbols"]["BTCUSDT"]["strategies"]["buy_and_hold"]
+    svg1 = render_strategy_chart("BTCUSDT", "buy_and_hold", s["full"]["equity_curve"], s["regime"]["per_regime"])
+    svg2 = render_strategy_chart("BTCUSDT", "buy_and_hold", s["full"]["equity_curve"], s["regime"]["per_regime"])
+    assert svg1 == svg2 and "<svg" in svg1 and ("<polyline" in svg1 or "<circle" in svg1)
+    assert svg1.count("<rect") >= 5  # 背景 + 4 个 regime 柱
+    # 无成交降级为空图说明，不抛异常
+    empty = render_strategy_chart("BTCUSDT", "buy_and_hold", [], s["regime"]["per_regime"])
+    assert "无成交" in empty and "<svg" in empty
+    # MD 引用了图表文件
+    assert "charts/stage3_" in build_experiment_markdown(report)
 
 
 def test_unknown_strategy_rejected():

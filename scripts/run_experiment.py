@@ -29,7 +29,12 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 from research.costs import load_cost_assumptions
 from research.data_access import load_funding_payments_for_backtest, load_ohlcv_bars_for_backtest
 from research.experiment_record import get_current_git_commit
-from research.experiment_report import build_experiment_markdown, build_experiment_report
+from research.experiment_report import (
+    build_experiment_markdown,
+    build_experiment_report,
+    chart_filename,
+    render_strategy_chart,
+)
 from storage.layered_storage import StorageLayer
 
 
@@ -86,6 +91,15 @@ def main() -> int:
         f.write("\n")
     with open(stem + ".md", "w", encoding="utf-8") as f:
         f.write(build_experiment_markdown(report))
+
+    for symbol in sorted(report["symbols"]):
+        for name in sorted(report["symbols"][symbol]["strategies"]):
+            s = report["symbols"][symbol]["strategies"][name]
+            chart_path = os.path.join(args.out_dir, chart_filename(report, symbol, name))
+            os.makedirs(os.path.dirname(chart_path), exist_ok=True)
+            with open(chart_path, "w", encoding="utf-8") as f:
+                f.write(render_strategy_chart(symbol, name, s["full"]["equity_curve"],
+                                                s["regime"]["per_regime"]))
 
     print(f"报告 JSON：{stem}.json")
     print(f"报告 MD ：{stem}.md")

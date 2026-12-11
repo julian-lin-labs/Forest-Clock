@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="460" viewBox="0 0 720 460" role="img">
+<title>BTCUSDT / sma_crossover 累计净收益与 regime 对比</title>
+<rect x="0" y="0" width="720" height="460" fill="#ffffff"/>
+<text x="60" y="22" font-size="15" font-family="sans-serif">BTCUSDT / sma_crossover 累计净收益（按成交顺序）</text>
+<line x1="60" y1="53.5" x2="700" y2="53.5" stroke="#999999" stroke-dasharray="4 3"/>
+<polyline points="60.0,61.7 75.2,63.6 90.5,69.6 105.7,71.7 121.0,73.8 136.2,72.5 151.4,76.4 166.7,73.0 181.9,74.0 197.1,76.0 212.4,88.5 227.6,82.5 242.9,75.2 258.1,80.4 273.3,82.3 288.6,75.5 303.8,81.6 319.0,87.3 334.3,90.5 349.5,89.2 364.8,96.6 380.0,97.6 395.2,104.3 410.5,96.2 425.7,98.7 441.0,107.2 456.2,118.7 471.4,121.6 486.7,138.3 501.9,154.4 517.1,155.1 532.4,153.0 547.6,154.1 562.9,162.0 578.1,165.7 593.3,167.2 608.6,197.9 623.8,202.5 639.0,189.6 654.3,167.4 669.5,171.7 684.8,168.0 700.0,154.9" fill="none" stroke="#1565c0" stroke-width="1.6"/>
+<text x="60" y="226" font-size="11" font-family="sans-serif">末值 -6935.13（43 笔）</text>
+<text x="60" y="262" font-size="15" font-family="sans-serif">各 regime 净收益（全区间口径分组对比，非连续净值）</text>
+<line x1="60" y1="360" x2="700" y2="360" stroke="#999999"/>
+<rect x="92.0" y="360.0" width="96.0" height="23.0" fill="#c62828"/>
+<text x="140.0" y="436" font-size="11" text-anchor="middle" font-family="sans-serif">trend_high_vol</text>
+<text x="140.0" y="396.0" font-size="11" text-anchor="middle" font-family="sans-serif">-2764.65</text>
+<rect x="252.0" y="360.0" width="96.0" height="55.0" fill="#c62828"/>
+<text x="300.0" y="436" font-size="11" text-anchor="middle" font-family="sans-serif">trend_low_vol</text>
+<text x="300.0" y="428.0" font-size="11" text-anchor="middle" font-family="sans-serif">-6622.44</text>
+<rect x="412.0" y="360.0" width="96.0" height="22.7" fill="#c62828"/>
+<text x="460.0" y="436" font-size="11" text-anchor="middle" font-family="sans-serif">range_high_vol</text>
+<text x="460.0" y="395.7" font-size="11" text-anchor="middle" font-family="sans-serif">-2736.20</text>
+<rect x="572.0" y="360.0" width="96.0" height="51.8" fill="#c62828"/>
+<text x="620.0" y="436" font-size="11" text-anchor="middle" font-family="sans-serif">range_low_vol</text>
+<text x="620.0" y="424.8" font-size="11" text-anchor="middle" font-family="sans-serif">-6242.12</text>
+</svg>
