@@ -777,7 +777,7 @@ def ingest_with_quality_pipeline(
 
         # 6. 把检查结果真实落盘：读出整日 Clean 记录，打标，再原子写回。
         #    这一步正是本次修复要解决的"quality_flag 未回写"缺口
-        #    （REVIEW_NOTES.md 第 d 节提到的问题）。
+        #    （见 docs/history/REVIEW_NOTES.md 第 d 节）。
         existing_clean_records = list(
             storage.get_existing_records_by_event_time(symbol, date_str).values()
         )

@@ -7,9 +7,10 @@ data/
 *.duckdb
 *.db
 
-# 密钥与环境变量
+# 密钥与环境变量（.env.example 是不含真实值的样例，特意保留）
 .env
 .env.*
+!.env.example
 *.key
 *.pem
 *secret*

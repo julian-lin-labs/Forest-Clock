@@ -28,6 +28,7 @@ POLL_SEC = 20                 # 后台轮询间隔
 MOVE_THRESHOLD_USD = 10_000.0  # 有效异动门槛：持仓变动价值阈值
 DEDUP_SEC = 2                 # 碎单合并窗口（秒）
 EVENT_MAX_AGE_SEC = 900       # 成交时间超过 15 分钟的异动不推送（视为历史成交，防重启误报旧消息）
+WATCHLIST_PATH = os.environ.get("TB_WHALE_WATCHLIST", "")  # 关注地址配置文件路径（JSON）
 
 
 def _post(body: dict, timeout: int = 15) -> object:
@@ -42,10 +43,19 @@ class HyperliquidWhale:
     """单个 Hyperliquid 地址的持仓监控器（线程安全，缓存最新快照）。"""
 
     def __init__(self, address: str = DEFAULT_ADDRESS, poll_sec: int = POLL_SEC,
-                 on_event=None, label: str = "巨鲸") -> None:
+                 on_event=None, label: str = "巨鲸",
+                 move_threshold_usd: float = MOVE_THRESHOLD_USD,
+                 notify_tg: bool = True, notify_email: bool = True, digest: bool = True,
+                 joined_at: float | None = None, joined_account_value: float | None = None) -> None:
         self.address = address
         self.label = label
         self.poll_sec = poll_sec
+        self.move_threshold_usd = float(move_threshold_usd)   # 每实例独立的异动门槛
+        self.notify_tg = bool(notify_tg)                      # 是否发电报
+        self.notify_email = bool(notify_email)                # 是否发邮件
+        self.digest = bool(digest)                            # 是否加入每小时汇报
+        self.joined_at = joined_at                            # 加入关注的时间戳
+        self.joined_account_value = joined_account_value      # 加入时的账户总价值（用于计算加入后盈亏）
         self._on_event = on_event          # 回调：on_event(event_dict)
         self._lock = threading.RLock()
         self._stop = threading.Event()
@@ -53,6 +63,35 @@ class HyperliquidWhale:
         self.last_change: dict = {}        # coin -> 最近变动信息
         self._prev_positions: dict[str, float] = {}   # coin -> szi（上次快照，用于对比）
         self._primed = False               # 首轮只登记不推送（避免重启后把既有持仓误报为「新开仓」）
+
+    def to_config(self) -> dict:
+        """导出该地址的配置（用于持久化到 watchlist.json）。"""
+        return {
+            "address": self.address,
+            "label": self.label,
+            "move_threshold_usd": self.move_threshold_usd,
+            "notify_tg": self.notify_tg,
+            "notify_email": self.notify_email,
+            "digest": self.digest,
+            "joined_at": self.joined_at,
+            "joined_account_value": self.joined_account_value,
+        }
+
+    @classmethod
+    def from_config(cls, cfg: dict, on_event=None) -> "HyperliquidWhale":
+        """从配置字典创建实例。"""
+        return cls(
+            address=cfg.get("address", ""),
+            label=cfg.get("label", "链上地址"),
+            poll_sec=POLL_SEC,
+            on_event=on_event,
+            move_threshold_usd=cfg.get("move_threshold_usd", MOVE_THRESHOLD_USD),
+            notify_tg=cfg.get("notify_tg", True),
+            notify_email=cfg.get("notify_email", True),
+            digest=cfg.get("digest", True),
+            joined_at=cfg.get("joined_at"),
+            joined_account_value=cfg.get("joined_account_value"),
+        )
 
     # ---------- 采集 ----------
 
@@ -116,7 +155,7 @@ class HyperliquidWhale:
         for coin, p in cur.items():
             prev = self._prev_positions.get(coin, 0.0)
             delta = p["szi"] - prev
-            if abs(delta) * p["entry_px"] < MOVE_THRESHOLD_USD:
+            if abs(delta) * p["entry_px"] < self.move_threshold_usd:
                 continue  # 低于门槛：碎单/资金费变动，忽略
             if prev == 0:
                 kind = "新开仓"
@@ -163,6 +202,8 @@ class HyperliquidWhale:
                 e["trade_s"] = e["ts"]   # 明确：这是成交时间
             self._prev_positions = {p["coin"]: p["szi"] for p in state["positions"]}
             self.snapshot = state
+            if self.joined_account_value is None:
+                self.joined_account_value = state.get("account_value", 0)
             self._primed = True
         if first:
             return   # 首轮只登记，不推送（重启后不误报既有持仓为新开仓）
@@ -196,7 +237,7 @@ class HyperliquidWhale:
     def format_digest(self, zh: bool = True) -> str:
         """格式化为电报汇报段（拼接进预测消息）。"""
         snap = self.get_snapshot()
-        title = f"🐋 {self.label}动向（Hyperliquid）" if zh else f"🐋 {self.label} Tracker (Hyperliquid)"
+        title = f"🐋 巨鲸关注：{self.label}" if zh else f"🐋 Whale Watch: {self.label}"
         if not snap.get("ok") or not snap.get("positions"):
             return (title + "\n• 暂无持仓数据" if zh else title + "\n• No position data")
         lines = [title]
@@ -219,7 +260,6 @@ class HyperliquidWhale:
                     f" | uPnL {p['upnl']:+,.0f}")
         return "\n".join(lines)
 
-
 def format_event(event: dict) -> str:
     """异动事件 → 电报文本。"""
     open_s = time.strftime("%m-%d %H:%M:%S", time.localtime(event["ts"]))
@@ -230,8 +270,175 @@ def format_event(event: dict) -> str:
     upnl_s = f"{upnl:+,.0f}" if upnl is not None else "—"
     liq = event.get("liq_px")
     liq_s = f"｜强平 {liq:,.0f}" if liq else ""
-    return (f"🐋 {label}异动：{event['kind']}\n"
+    return (f"🐋 巨鲸关注：{label} · {event['kind']}\n"
             f"• {event['coin']} {event['side']}｜持仓 {event['prev_szi']:,.4f} → {event['szi']:,.4f}"
             f"（变动 ${event['delta_usd']:,.0f}）\n"
             f"• 成交价 {event['entry_px']:,.2f}｜杠杆 {lev_s}｜浮动盈亏 {upnl_s} USDT{liq_s}\n"
             f"• 成交时间 {open_s}")
+
+
+class WhaleWatchlist:
+    """多地址监控管理器：动态增删地址、独立配置、持久化到 JSON。
+
+    每个地址对应一个 HyperliquidWhale 实例，共享同一个 on_event 回调。
+    配置持久化到 WATCHLIST_PATH（JSON 文件），重启后自动恢复。
+    """
+
+    def __init__(self, path: str, on_event=None) -> None:
+        self.path = path or os.path.join(os.path.dirname(os.path.abspath(__file__)), "watchlist.json")
+        self.on_event = on_event
+        self._lock = threading.RLock()
+        self.whales: dict[str, HyperliquidWhale] = {}   # address -> HyperliquidWhale
+        self._load()
+
+    # ---------- 持久化 ----------
+
+    def _load(self) -> None:
+        try:
+            with open(self.path, "r", encoding="utf-8") as f:
+                cfg = json.load(f)
+            items = cfg.get("items", []) if isinstance(cfg, dict) else cfg
+            for item in items:
+                addr = item.get("address")
+                if not addr:
+                    continue
+                with self._lock:
+                    w = HyperliquidWhale.from_config(item, self.on_event)
+                    self.whales[addr] = w
+                    try:
+                        w.start()  # 启动后台采集线程（否则重启后无数据）
+                    except Exception:
+                        pass
+        except Exception:
+            pass  # 首次运行或文件损坏，从空开始
+
+    def _save(self) -> None:
+        try:
+            items = []
+            with self._lock:
+                for w in self.whales.values():
+                    items.append(w.to_config())
+            tmp = self.path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"items": items}, f, ensure_ascii=False, indent=2)
+            os.replace(tmp, self.path)
+        except Exception:
+            pass
+
+    # ---------- 增删改查 ----------
+
+    def list(self) -> list[dict]:
+        """返回所有地址的配置列表（供前端展示）。固定顺序：1号→2号→3号在前，其余按加入顺序。"""
+        with self._lock:
+            items = [w.to_config() for w in self.whales.values()]
+        return sorted(items, key=lambda w: next((v for k, v in {'1号': 0, '2号': 1, '3号': 2}.items() if k in (w.get('label') or '')), 99))
+
+    def add(self, address: str, label: str = "", threshold: float = MOVE_THRESHOLD_USD,
+            notify_tg: bool = True, notify_email: bool = True, digest: bool = True) -> dict:
+        """添加或更新一个地址。返回该地址的完整配置。"""
+        address = address.strip()
+        if not address:
+            return {"error": "地址不能为空"}
+        with self._lock:
+            if address in self.whales:
+                w = self.whales[address]
+                if label:
+                    w.label = label
+                w.move_threshold_usd = float(threshold)
+                w.notify_tg = bool(notify_tg)
+                w.notify_email = bool(notify_email)
+                w.digest = bool(digest)
+            else:
+                w = HyperliquidWhale(
+                    address=address,
+                    label=label or address,
+                    on_event=self.on_event,
+                    move_threshold_usd=float(threshold),
+                    notify_tg=notify_tg,
+                    notify_email=notify_email,
+                    digest=digest,
+                    joined_at=time.time(),
+                )
+                self.whales[address] = w
+                try:
+                    w.start()  # 启动后台采集线程
+                except Exception:
+                    pass
+            self._save()
+            return w.to_config()
+
+    def remove(self, address: str) -> bool:
+        """移除一个地址（停止其后台线程）。"""
+        with self._lock:
+            w = self.whales.pop(address, None)
+            if w:
+                try:
+                    w.stop()
+                except Exception:
+                    pass
+                self._save()
+                return True
+            return False
+
+    def config(self, address: str, **kwargs) -> dict | None:
+        """更新某个地址的配置。未提供的字段保持不变。"""
+        with self._lock:
+            w = self.whales.get(address)
+            if not w:
+                return None
+            if "label" in kwargs and kwargs["label"] is not None:
+                w.label = str(kwargs["label"])
+            if "move_threshold_usd" in kwargs and kwargs["move_threshold_usd"] is not None:
+                w.move_threshold_usd = float(kwargs["move_threshold_usd"])
+            if "notify_tg" in kwargs and kwargs["notify_tg"] is not None:
+                w.notify_tg = bool(kwargs["notify_tg"])
+            if "notify_email" in kwargs and kwargs["notify_email"] is not None:
+                w.notify_email = bool(kwargs["notify_email"])
+            if "digest" in kwargs and kwargs["digest"] is not None:
+                w.digest = bool(kwargs["digest"])
+            self._save()
+            return w.to_config()
+
+    def get(self, address: str) -> HyperliquidWhale | None:
+        with self._lock:
+            return self.whales.get(address)
+
+    def all_snapshots(self) -> dict[str, dict]:
+        """返回所有地址的快照（address -> snapshot）。"""
+        with self._lock:
+            return {addr: w.get_snapshot() for addr, w in self.whales.items()}
+
+    def pnl(self) -> dict[str, dict]:
+        """返回每个地址加入关注后的盈亏（当前账户价值 - 加入时账户价值）。"""
+        out = {}
+        with self._lock:
+            for addr, w in self.whales.items():
+                snap = w.get_snapshot()
+                cur = snap.get("account_value", 0) or 0
+                base = w.joined_account_value if w.joined_account_value is not None else cur
+                out[addr] = {
+                    "joined_at": w.joined_at,
+                    "joined_account_value": base,
+                    "current_account_value": cur,
+                    "pnl_usd": round(cur - base, 2),
+                    "pnl_pct": round((cur - base) / base * 100, 2) if base else None,
+                }
+        return out
+
+    def tick_all(self) -> None:
+        """对所有地址执行一次 tick（用于手动刷新）。"""
+        with self._lock:
+            for w in self.whales.values():
+                try:
+                    w._tick()
+                except Exception:
+                    pass
+
+    def stop_all(self) -> None:
+        with self._lock:
+            for w in self.whales.values():
+                try:
+                    w.stop()
+                except Exception:
+                    pass
+            self.whales.clear()

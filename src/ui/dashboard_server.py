@@ -50,7 +50,7 @@ from pathlib import Path
 
 # 同目录导入巨鲸监控模块（dashboard_server.py 由 systemd 直接执行，无 PYTHONPATH）
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from whale import HyperliquidWhale, format_event  # noqa: E402
+from whale import HyperliquidWhale, WhaleWatchlist, MOVE_THRESHOLD_USD, format_event  # noqa: E402
 from chainwatch import ChainWatch, format_chain_event  # noqa: E402
 
 # 链上地址配置（噪音分类）。默认留空——公开版不含任何真实地址。
@@ -72,6 +72,11 @@ CHAIN_POLL_SEC = int(os.environ.get("TB_CHAIN_POLL_SEC", "60"))
 # 巨鲸2号：第二个 Hyperliquid 监控地址（与巨鲸1号/TB_WHALE_ADDRESS 独立）
 # 默认留空；本地运行经 TB_WHALE2_ADDRESS 注入，公开版不泄漏。
 WHALE2_ADDRESS = os.environ.get("TB_WHALE2_ADDRESS", "")
+
+# 巨鲸3号（NMTD）：多资产高频交易者，独立实例 + 更高异动门槛 + 摘要只列前五大仓位，
+# 避免 13 个仓位和碎单成交把整点报告与通知刷屏。默认留空，本地经 TB_WHALE3_ADDRESS 注入。
+WHALE3_ADDRESS = os.environ.get("TB_WHALE3_ADDRESS", "")
+WHALE3_MOVE_THRESHOLD_USD = float(os.environ.get("TB_WHALE3_MOVE_THRESHOLD_USD", "250000"))
 
 # ------------------------------ 配置 ------------------------------
 HOSTS = ["https://data-api.binance.vision"] + (
@@ -1015,10 +1020,13 @@ class Engine:
         self.dir, self.bn, self.yh, self.news, self.notify = dirp, bn, yh, news, notify
         self.last_digest_hour = -1   # 上次推送所在小时桶（每整点推一次）
         dirp.mkdir(parents=True, exist_ok=True)
-        # Hyperliquid 巨鲸监控（后台线程采集，异动实时推送）
-        self.whale = HyperliquidWhale(on_event=self._on_whale_event, label="巨鲸1号")
-        # 巨鲸2号：第二个 Hyperliquid 地址（独立监控；仅动态实时推送 + 看板展示，不进每小时摘要）
-        self.whale2 = HyperliquidWhale(address=WHALE2_ADDRESS, on_event=self._on_whale_event, label="巨鲸2号")
+        # Hyperliquid 链上地址监控（动态关注地址，每个地址独立配置门槛/电报/邮件/汇报）
+        # 配置持久化到 data/whale_watchlist.json（或环境变量 TB_WHALE_WATCHLIST 指定路径）
+        _wl_path = os.environ.get("TB_WHALE_WATCHLIST", str(dirp / "whale_watchlist.json"))
+        self.watchlist = WhaleWatchlist(
+            _wl_path,
+            on_event=self._on_whale_event,
+        )
         # 链上地址监控（噪音1/噪音2，ETH + BTC），每次变动多渠道推送
         self.chain = ChainWatch(
             eth_addrs=CHAIN_ETH_ADDRS, btc_addrs=CHAIN_BTC_ADDRS,
@@ -1515,10 +1523,14 @@ class Engine:
             pos_lines, total = self._position_lines(zh)
             lines.append(T["pos"].format(T["profit"], total))
             lines.extend(pos_lines)
-            # 🐋 巨鲸动向（1号 + 2号）
+            # 🐋 关注地址动向（仅列出开启 digest 的地址）
             lines.append("")
-            lines.append(self.whale.format_digest(zh))
-            lines.append(self.whale2.format_digest(zh))
+            for w in self.watchlist.list():
+                if not w.get("digest", True):
+                    continue
+                whale = self.watchlist.get(w["address"])
+                if whale:
+                    lines.append(whale.format_digest(zh))
             # 📈 关注股票 24 小时涨跌（仅列出 |涨跌| > STOCK_DIGEST_PCT，否则整段不出现）
             stock_hits = []
             for s in self.stock_list():
@@ -1537,14 +1549,19 @@ class Engine:
             return "\n".join(lines)
 
     def _on_whale_event(self, event: dict) -> None:
-        """巨鲸异动：电报实时推；邮件在免打扰时段全静默（无白名单），其余时段发。"""
+        """巨鲸异动：根据地址配置决定是否发电报/邮件；邮件在免打扰时段全静默。"""
         text = format_event(event)
+        addr = event.get("address", "")
+        w = self.watchlist.get(addr) if hasattr(self, "watchlist") else None
+        send_tg = w.notify_tg if w else True
+        send_email = w.notify_email if w else True
         try:
-            self.notify.send(text)
+            if send_tg:
+                self.notify.send(text)
         except Exception:
             pass
         # _send_email 是直发 Resend（不走 notify 队列），需单独做静默判断
-        if self.notify._email_allowed_now():
+        if send_email and self.notify._email_allowed_now():
             self._send_email(text, subject=f"🐋 {event.get('label','巨鲸')}异动 · {event.get('kind','')}")
 
     def _on_chain_event(self, event: dict) -> None:
@@ -1892,8 +1909,7 @@ class Engine:
         for fn, name in ((self._news_loop, "news"), (self._cycle_loop, "cycle"), (self._stock_loop, "stocks"), (self._digest_loop, "digest")):
             threading.Thread(target=fn, daemon=True, name=name).start()
         threading.Thread(target=self._equity_loop, daemon=True, name="equity").start()
-        self.whale.start()   # 巨鲸1号监控后台线程
-        self.whale2.start()  # 巨鲸2号监控后台线程
+        # watchlist 在构造时已启动所有已关注地址的后台采集线程
         self.chain.start()   # 链上地址监控后台线程
         while not self.stop_flag:
             try:
@@ -1958,8 +1974,9 @@ class Engine:
                          "highlights": self.news.highlights(), "sources": self.news.status},
                 "stocks": {"list": self.stock_list(), "q": self.stock_q}, "telegram": self.notify.status(),
                 "myacct": self.my_accounts(),
-                "whale": self.whale.get_snapshot(),
-                "whale2": self.whale2.get_snapshot(),
+                "whale": {"addrs": self.watchlist.list(),
+                          "snaps": self.watchlist.all_snapshots(),
+                          "pnl": self.watchlist.pnl()},
                 "chain": {"recent": self.chain.recent(30), "pnl": self.chain.pnl_summary()},
                 "config": {"strict": STRICT, "cost_rt": COST_RT, "capital": CAPITAL, "edge_min": EDGE_MIN,
                            "cycle": CYCLE_SEC, "next_cycle": self.status.get("last_cycle", 0) + CYCLE_SEC}})
@@ -2118,16 +2135,27 @@ table td,table th{padding:6px 7px}
    <canvas id="cv2"></canvas>
   </div>
  </div>
- <div class="card"><h2>📡 监控（巨鲸 / 链上）<span class="sub" id="monsum"></span></h2>
+ <div class="card"><h2>📡 监控（链上地址 / 巨鲸）<span class="sub" id="monsum"></span></h2>
   <div class="seg" id="montab" style="margin-bottom:8px"></div>
+
+  <!-- 地址搜索 + 关注管理 -->
+  <div class="card" style="margin-top:8px">
+   <div class="row" style="margin-bottom:6px">
+    <input id="waddr" class="inp" placeholder="输入 Hyperliquid 地址（0x 开头）" autocomplete="off">
+    <input id="wlabel" class="inp" placeholder="标签（可选）" autocomplete="off">
+    <button class="btn" id="wadd">关注</button>
+    <span class="sp"></span><span class="sub" id="wmsg" style="color:var(--dn)"></span>
+   </div>
+   <div class="sub" style="margin-bottom:4px">已关注地址（点地址可查看持仓卡片；门槛/通知/汇报可在右侧操作栏修改）</div>
+   <div class="scroll" style="max-height:220px"><table id="wlist"></table></div>
+  </div>
+
   <div id="mon-whale">
    <div class="sub" id="whsum" style="margin-bottom:4px;"></div>
    <div class="scroll"><table id="wpos"></table></div>
    <div class="sub" id="wtl"></div>
-   <div class="sub" style="margin-top:8px;" id="wh2sum"></div>
-   <div class="scroll"><table id="w2pos"></table></div>
-   <div class="sub" id="w2tl"></div>
   </div>
+
   <div id="mon-chain" style="display:none">
    <div class="sub" id="chsum" style="margin-bottom:4px;"></div>
    <div class="scroll"><table id="chpnl"></table></div>
@@ -2184,7 +2212,7 @@ const pc=(x,d=2)=>x==null||!isFinite(x)?'—':(Math.abs(x)>=1000?sg(x/1000,2)+'K
 const cls=x=>x>=0?'up':'dn';
 const tm=(t,withDate)=>{const d=new Date(t),p=n=>String(n).padStart(2,'0');return (withDate?p(d.getMonth()+1)+'-'+p(d.getDate())+' ':'')+p(d.getHours())+':'+p(d.getMinutes())};
 const api=async u=>{const r=await fetch(u);const j=await r.json();if(!r.ok)throw new Error(j.error||r.status);return j};
-const S={state:null,sym:'BTCUSDT',hist:{k:'all',off:0},sig:{},mtop:'BTCUSDT',mon:'whale',posTab:'all',hist:false,acctAcct:'spot',acctSig:null};
+const S={state:null,sym:'BTCUSDT',hist:{k:'all',off:0},sig:{},mtop:'BTCUSDT',mon:'whale',posTab:'all',hist:false,acctAcct:'spot',acctSig:null,whaleExpanded:{},whaleRedraw:{},whaleSel:null,whaleEdit:null,whaleEditLabel:null};
 const sig=(k,o)=>{const s=JSON.stringify(o);if(S.sig[k]===s)return false;S.sig[k]=s;return true};
 const NAME={BTCUSDT:'Bitcoin',ETHUSDT:'Ethereum'},SHORT={BTCUSDT:'BTC',ETHUSDT:'ETH'};
 const HZN={short:'未来1小时',long:'未来15天'},KEYN={BTC_short:'BTC 短线',ETH_short:'ETH 短线',BTC_long:'BTC 长线',ETH_long:'ETH 长线'};
@@ -2311,26 +2339,138 @@ function renderMarket(){const st=S.state;if(!st)return;$('#pair').textContent=NA
 
 /* ---------- 仓位页 ---------- */
 function countdown(ms){if(!ms)return '—';const s=Math.max(0,(ms-Date.now())/1000),d=Math.floor(s/86400),hh=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);return d?d+'天'+hh+'时':hh?hh+'时'+m+'分':m+'分'}
-function renderWhale(){const st=S.state;if(!st)return;const w=st.whale||{},box=$('#wpos'),sum=$('#whsum'),tl=$('#wtl');if(!w.ok){sum.textContent='巨鲸1号：数据获取中…';box.replaceChildren();tl.textContent='';return}if(!(w.positions||[]).length){sum.textContent='巨鲸1号 · 账户价值 $'+fmt(w.account_value,0)+' · 更新 '+tm((w.ts||0)*1000);box.replaceChildren(h('tr',{},h('td',{class:'sub',colspan:'7'},'该地址当前无持仓')));tl.textContent='';return}
- sum.textContent='🐋 巨鲸1号 · 账户价值 $'+fmt(w.account_value,0)+' · 保证金 $'+fmt(w.margin_used,0)+' · 更新 '+tm((w.ts||0)*1000);
+const WHALE_COLLAPSE = 5;   // 巨鲸持仓表默认显示条数，超出折叠
+function renderWhaleBox(w, box, sum, tl, title, expandKey){
+ if(!w.ok){sum.textContent=title+'：数据获取中…';box.replaceChildren();tl.textContent='';return}
+ if(!(w.positions||[]).length){sum.textContent='🐋 '+title+' · 账户价值 $'+fmt(w.account_value,0)+' · 更新 '+tm((w.ts||0)*1000);box.replaceChildren(h('tr',{},h('td',{class:'sub',colspan:'7'},'该地址当前无持仓')));tl.textContent='';return}
+ sum.textContent='🐋 '+title+' · 账户价值 $'+fmt(w.account_value,0)+' · 保证金 $'+fmt(w.margin_used,0)+' · 更新 '+tm((w.ts||0)*1000);
+ const all=(w.positions||[]).slice().sort((a,b)=>(b.notional||0)-(a.notional||0));
+ const expanded=!!S.whaleExpanded[expandKey];
+ const list=expanded?all:all.slice(0,WHALE_COLLAPSE);
  const rows=[h('tr',{},h('th',{},'币种'),h('th',{},'方向'),h('th',{},'杠杆'),h('th',{},'仓位规模'),h('th',{},'开仓/均价'),h('th',{},'开仓时间'),h('th',{},'浮盈'))];
- (w.positions||[]).forEach(p=>{const px=p.open_avg_px||p.entry_px;rows.push(h('tr',{},
+ list.forEach(p=>{const px=p.open_avg_px||p.entry_px;rows.push(h('tr',{},
    h('td',{},h('b',{},p.coin)),h('td',{class:p.side==='多'?'up':'dn'},p.side),h('td',{},(p.leverage||'-')+'x'),
    h('td',{},fmt(Math.abs(p.szi),4)+' ≈$'+fmt(p.notional,0)),h('td',{},fmt(px)),
    h('td',{class:'sub'},p.open_ms?tm(p.open_ms):'—'),h('td',{class:p.upnl>=0?'up':'dn'},sg(p.upnl)+'$')))});
  box.replaceChildren(...rows);
- tl.textContent='持仓异动（新开/平仓/方向反转/增减仓）会实时推送到电报与邮件。';
+ if(all.length>WHALE_COLLAPSE){
+   const tlEl=$('#'+expandKey+'tl'), card=tlEl.closest('.card');
+   const kls='.whale-more-'+expandKey;
+   card.querySelectorAll(kls).forEach(b=>b.remove());
+   const btn=h('button',{class:'btn whale-more-'+expandKey,style:'margin-top:6px',onclick:()=>{S.whaleExpanded[expandKey]=!S.whaleExpanded[expandKey];S.whaleRedraw[expandKey]()}},
+     expanded?'收起（仅显示前 '+WHALE_COLLAPSE+' 条）':'显示全部（'+all.length+' 条）');
+   tlEl.before(btn);
+ }
+ tl.textContent='持仓异动（新开/平仓/方向反转/增减仓）实时推送到电报与邮件。';
 }
-function renderWhale2(){const st=S.state;if(!st)return;const w=st.whale2||{},box=$('#w2pos'),sum=$('#wh2sum'),tl=$('#w2tl');if(!w.ok){sum.textContent='巨鲸2号：数据获取中…';box.replaceChildren();tl.textContent='';return}if(!(w.positions||[]).length){sum.textContent='🐋 巨鲸2号 · 账户价值 $'+fmt(w.account_value,0)+' · 更新 '+tm((w.ts||0)*1000);box.replaceChildren(h('tr',{},h('td',{class:'sub',colspan:'7'},'该地址当前无持仓')));tl.textContent='';return}
- sum.textContent='🐋 巨鲸2号 · 账户价值 $'+fmt(w.account_value,0)+' · 保证金 $'+fmt(w.margin_used,0)+' · 更新 '+tm((w.ts||0)*1000);
+function renderWhaleAddr(addr, expandKey){
+ const st=S.state;if(!st)return;
+ const wl=(st.whale||{}),addrs=wl.addrs||[],snaps=wl.snaps||{};
+ const cfg=addrs.find(a=>a.address===addr);
+ if(!cfg){return}
+ const snap=snaps[addr]||{ok:false,positions:[],ts:0};
+ const box=$('#wpos'),sum=$('#whsum'),tl=$('#wtl');
+ if(!snap.ok){sum.textContent=cfg.label+'：数据获取中…';box.replaceChildren();tl.textContent='';return}
+ if(!(snap.positions||[]).length){sum.textContent='🐋 '+cfg.label+' · 账户价值 $'+fmt(snap.account_value,0)+' · 更新 '+tm((snap.ts||0)*1000);box.replaceChildren(h('tr',{},h('td',{class:'sub',colspan:'7'},'该地址当前无持仓')));tl.textContent='';return}
+ sum.textContent='🐋 '+cfg.label+' · 账户价值 $'+fmt(snap.account_value,0)+' · 保证金 $'+fmt(snap.margin_used,0)+' · 更新 '+tm((snap.ts||0)*1000);
+ const all=(snap.positions||[]).slice().sort((a,b)=>(b.notional||0)-(a.notional||0));
+ const expanded=!!S.whaleExpanded[expandKey];
+ const list=expanded?all:all.slice(0,WHALE_COLLAPSE);
  const rows=[h('tr',{},h('th',{},'币种'),h('th',{},'方向'),h('th',{},'杠杆'),h('th',{},'仓位规模'),h('th',{},'开仓/均价'),h('th',{},'开仓时间'),h('th',{},'浮盈'))];
- (w.positions||[]).forEach(p=>{const px=p.open_avg_px||p.entry_px;rows.push(h('tr',{},
+ list.forEach(p=>{const px=p.open_avg_px||p.entry_px;rows.push(h('tr',{},
    h('td',{},h('b',{},p.coin)),h('td',{class:p.side==='多'?'up':'dn'},p.side),h('td',{},(p.leverage||'-')+'x'),
    h('td',{},fmt(Math.abs(p.szi),4)+' ≈$'+fmt(p.notional,0)),h('td',{},fmt(px)),
    h('td',{class:'sub'},p.open_ms?tm(p.open_ms):'—'),h('td',{class:p.upnl>=0?'up':'dn'},sg(p.upnl)+'$')))});
  box.replaceChildren(...rows);
- tl.textContent='持仓异动（新开/平仓/方向反转/增减仓）会实时推送到电报与邮件。';
+ if(all.length>WHALE_COLLAPSE){
+   const tlEl=$('#'+expandKey+'tl'), card=tlEl.closest('.card');
+   const kls='.whale-more-'+expandKey;
+   card.querySelectorAll(kls).forEach(b=>b.remove());
+   const btn=h('button',{class:'btn whale-more-'+expandKey,style:'margin-top:6px',onclick:()=>{S.whaleExpanded[expandKey]=!S.whaleExpanded[expandKey];renderWhaleAddr(addr,expandKey)}},
+     expanded?'收起（仅显示前 '+WHALE_COLLAPSE+' 条）':'显示全部（'+all.length+' 条）');
+   tlEl.before(btn);
+ }
+ tl.textContent='持仓异动（新开/平仓/方向反转/增减仓）实时推送到电报与邮件。';
 }
+
+function renderWhaleList(){
+ const st=S.state;if(!st)return;
+ const wl=(st.whale||{});
+ let addrs=(wl.addrs||[]).slice();
+ // 强制排序：含"1号/2号/3号"的按顺序在最前，其余按加入顺序
+ const rank=label=>{for(const k of ['1号','2号','3号'])if(label.includes(k))return {'1号':0,'2号':1,'3号':2}[k];return 99;};
+ addrs.sort((a,b)=>{
+   const oa=rank(a.label||''), ob=rank(b.label||'');
+   if(oa!==ob)return oa-ob;
+   return 0;
+ });
+ if(!S.whaleSel&&addrs.length)S.whaleSel=addrs[0].address;
+ const box=$('#wlist');
+ const rows=[h('tr',{},h('th',{},'地址'),h('th',{},'标签'),h('th',{},'门槛(USD)'),h('th',{},'加入后盈亏'),h('th',{},'电报'),h('th',{},'邮件'),h('th',{},'汇报'),h('th',{},'操作'))];
+ addrs.forEach(a=>{
+   const short=a.address.slice(0,10)+'…'+a.address.slice(-6);
+   const sel=S.whaleSel===a.address;
+   const toggleBtn=(label,on,fn)=>h('button',{class:'btn'+(on?'':' bad'),style:'font-size:11px;padding:2px 6px;margin-right:2px',onclick:e=>{e.stopPropagation();fn(!on)}},on?'✓':'—');
+   const pnl=(wl.pnl||{})[a.address]||{};
+   const pnlUsd=pnl.pnl_usd==null?'—':(pnl.pnl_usd>=0?'+':'')+fmt(pnl.pnl_usd,0);
+   const pnlCls=pnl.pnl_usd==null?'':cls(pnl.pnl_usd);
+   const ed=S.whaleEdit===a.address;
+   const thrCell = ed ? h('td',{},
+     h('input',{class:'inp',type:'number',value:String(a.move_threshold_usd||10000),style:'width:90px;padding:2px 4px;font-size:11px',
+       onchange:e=>{const v=parseFloat(e.target.value);if(!isFinite(v)||v<0)return;watchWhaleCfg(a.address,{move_threshold_usd:v});S.whaleEdit=null;renderWhaleList()}}),
+     h('button',{class:'btn',style:'font-size:11px;padding:1px 6px;margin-left:4px',onclick:e=>{e.stopPropagation();S.whaleEdit=null;renderWhaleList()}}, '取消')) : h('td',{},a.move_threshold_usd||10000);
+   const op=h('td',{},
+     h('button',{class:'btn',style:'font-size:11px;padding:2px 6px;margin-right:4px',onclick:e=>{e.stopPropagation();S.whaleSel=a.address;renderWhaleAddr(a.address,'w'+a.address.slice(-4));renderWhaleList()}},
+       sel?'已选':'持仓'),
+     h('button',{class:'btn',style:'font-size:11px;padding:2px 6px;margin-right:4px',onclick:e=>{e.stopPropagation();S.whaleEdit=a.address;renderWhaleList()}},
+       ed?'确认':'修改门槛'),
+     h('button',{class:'btn bad',style:'font-size:11px;padding:2px 6px',onclick:e=>{e.stopPropagation();watchWhaleRemove(a.address)}},
+       '移除'));
+   rows.push(h('tr',{onclick:()=>{S.whaleSel=a.address;renderWhaleAddr(a.address,'w'+a.address.slice(-4));renderWhaleList()},
+      style:sel?'background:var(--hl,rgba(255,255,255,.08))':''},
+     h('td',{class:'sub',title:a.address},short),
+     h('td',{},
+       edLabel===a.address ? h('div',{},
+         h('input',{class:'inp',type:'text',value:a.label||'',style:'width:110px;padding:2px 4px;font-size:11px',
+           onblur:e=>{watchWhaleCfg(a.address,{label:e.target.value.trim()});S.whaleEditLabel=null;renderWhaleList()}}),
+         h('button',{class:'btn',style:'font-size:11px;padding:1px 6px;margin-left:4px',onclick:e=>{e.stopPropagation();S.whaleEditLabel=null;renderWhaleList()}},'取消')) :
+         h('div',{style:'display:flex;align-items:center;gap:6px'},
+           h('span',{},a.label||a.address),
+           h('button',{class:'btn',style:'font-size:10px;padding:1px 6px',onclick:e=>{e.stopPropagation();S.whaleEditLabel=a.address;renderWhaleList()}},'改备注'))),
+     thrCell,
+     h('td',{class:pnlCls},pnlUsd),
+     h('td',{},toggleBtn('电报',a.notify_tg,v=>watchWhaleCfg(a.address,{notify_tg:v}))),
+     h('td',{},toggleBtn('邮件',a.notify_email,v=>watchWhaleCfg(a.address,{notify_email:v}))),
+     h('td',{},toggleBtn('汇报',a.digest,v=>watchWhaleCfg(a.address,{digest:v}))),
+     op));
+ });
+ box.replaceChildren(...rows);
+}
+
+function watchWhaleAdd(){
+ const a=$('#waddr').value.trim(),lab=$('#wlabel').value.trim(),msg=$('#wmsg');
+ if(!/^0x[a-fA-F0-9]{40}$/.test(a)){msg.textContent='地址格式不正确';return}
+ msg.textContent='';
+ postJSON('/api/whale/add',{address:a,label:lab}).then(j=>{
+   if(j.error){msg.textContent=j.error;return}
+   $('#waddr').value='';$('#wlabel').value='';renderWhaleList();poll();
+ }).catch(e=>{msg.textContent='添加失败：'+e.message});
+}
+function watchWhaleRemove(addr){
+ if(!confirm('确定取消关注 '+addr.slice(0,10)+'…？'))return;
+ postJSON('/api/whale/remove',{address:addr}).then(j=>{
+   if(j.error){warn(j.error);return}renderWhaleList();poll();
+ }).catch(e=>{warn('移除失败：'+e.message)});
+}
+function watchWhaleCfg(addr,patch){
+ if(!patch)return;
+ postJSON('/api/whale/config',Object.assign({address:addr},patch)).then(j=>{
+   if(j.error){warn(j.error);return}renderWhaleList();poll();
+ }).catch(e=>{warn('配置失败：'+e.message)});
+}
+
+$('#wadd').onclick=watchWhaleAdd;
+$('#waddr').addEventListener('keydown',e=>{if(e.key==='Enter')watchWhaleAdd()});
 function renderChain(){const st=S.state;if(!st)return;const c=st.chain||{},sum=$('#chsum'),pnl=$('#chpnl'),tx=$('#chtx'),rl=$('#chrl');
  const rows=[h('tr',{},h('th',{},'标注'),h('th',{},'链'),h('th',{},'资产'),h('th',{},'净额'),h('th',{},'成本$'),h('th',{},'现值$'),h('th',{},'估算盈亏$'))];
  (c.pnl||[]).forEach(p=>{rows.push(h('tr',{},
@@ -2379,9 +2519,9 @@ async function acctAct(body){$('#myerr').textContent='';
 
 function renderAcct(){const st=S.state;if(!st||!st.myacct)return;const A=st.myacct,W=A.wallet;
  const w=$('#wallet');w.replaceChildren(
-  h('span',{},'总资产'),h('b',{},fmt(W.equity,2)+' U'),
-  h('span',{},'总本金'),h('span',{},fmt(W.principal,2)+' U'),
-  h('span',{},'总盈亏'),h('b',{class:cls(W.pnl)},sg(W.pnl,2)+' U'+(W.pnl_pct==null?'':'（'+sg(W.pnl_pct,2)+'%）')));
+  h('span',{class:'sub'},'总资产'),h('b',{class:'big',style:cls(W.equity)},fmt(W.equity,2)+' U'),
+  h('span',{class:'sub'},'本金'),h('span',{},fmt(W.principal,2)+' U'),
+  h('span',{class:'sub'},'盈亏'),h('b',{class:cls(W.pnl)},sg(W.pnl,2)+' U'+(W.pnl_pct==null?'':'（'+sg(W.pnl_pct,2)+'%）')));
  const a=A[S.acctAcct];
  seg($('#accttab'),[['spot','📈 现货'],['futures','⚙️ 合约（逐仓）']],S.acctAcct,k=>{S.acctAcct=k;S.acctSig=null;renderAcct()});
  const body=$('#acct-body');
@@ -2522,7 +2662,7 @@ function warn(t){const w=$('#warn');w.textContent=t;w.style.display=t?'block':'n
 function renderTop(){const st=S.state;if(!st)return;const errs=Object.entries(st.status.errors||{}).map(([k,v])=>k+': '+v);warn(errs.length?'注意：'+errs.join('；'):'');
  $('#cPhase').textContent=st.status.phase+(st.status.last_cycle?' · 预测 '+tm(st.status.last_cycle*1000):'');
  const t=st.telegram,c=$('#cTg');c.className='chip '+(t.enabled&&!t.err?'ok':t.enabled?'bad':'');c.textContent=t.enabled?(t.err?'电报异常':'电报已连接'):'电报未配置'}
-async function poll(){try{S.state=await api('/api/state');renderTop();renderWhale();renderWhale2();renderChain();const v=(location.hash||'#market').slice(1);
+async function poll(){try{S.state=await api('/api/state');renderTop();renderWhaleList();if(S.whaleSel)renderWhaleAddr(S.whaleSel,'w'+S.whaleSel.slice(-4));renderChain();const v=(location.hash||'#market').slice(1);
  if(v==='market'){$('#monsum').textContent='巨鲸实时持仓 · 链上变动实时推送';renderMarket()}else if(v==='pos'){renderPos()}else if(v==='news'){renderNews()}}catch(e){warn('状态获取失败：'+e.message)}}
 async function whoami(){try{const w=await api('/api/whoami');const c=$('#cAcc');c.textContent=w.mode==='tailscale'?'Tailscale'+(w.user?' · '+w.user.split('@')[0]:''):'本机';c.className='chip ok'}catch(e){$('#cAcc').textContent='连接异常';$('#cAcc').className='chip bad'}}
 async function ping(){const c=$('#cAcc'),t0=performance.now();try{const r=await fetch('/api/ping',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({t:Date.now()})}),j=await r.json();if(!r.ok)throw new Error(j.error||r.status);
@@ -2539,7 +2679,7 @@ ctlMarket();ctlStock();ctlTop();ctlMon();ctlPosTab();nav();
 $('#mkt-coin').style.display=(S.mtop==='stock')?'none':'block';
 $('#mkt-stock').style.display=(S.mtop==='stock')?'block':'none';
 mc.load();loadStats();poll();whoami();
-setInterval(poll,3000);setInterval(()=>mc.tail(),2000);setInterval(()=>(S.mtop!=='BTCUSDT'&&S.mtop!=='ETHUSDT')&&sc.tail(),20000);setInterval(()=>mc.load(),300000);setInterval(loadStats,300000);setInterval(()=>mc.loadMarks(),60000);
+setInterval(poll,2000);setInterval(()=>mc.tail(),2000);setInterval(()=>(S.mtop!=='BTCUSDT'&&S.mtop!=='ETHUSDT')&&sc.tail(),20000);setInterval(()=>mc.load(),300000);setInterval(loadStats,300000);setInterval(()=>mc.loadMarks(),60000);
 setInterval(()=>S.hist&&loadHist(true),60000);window.addEventListener('resize',()=>{mc.draw();sc.draw();if(S.state&&S.state.myacct)renderAcct()});
 </script></body></html>
 """
@@ -2702,7 +2842,8 @@ class Handler(BaseHTTPRequestHandler):
         if info is None:
             return
         path = urllib.parse.urlparse(self.path).path
-        if path not in ("/api/ping", "/api/watch", "/api/mypos", "/api/refresh"):
+        if path not in ("/api/ping", "/api/watch", "/api/mypos", "/api/refresh",
+                        "/api/whale/add", "/api/whale/remove", "/api/whale/config"):
             return self._json(405, {"error": "不支持 POST"})
         try:
             if "application/json" not in (self.headers.get("Content-Type") or ""):
@@ -2721,12 +2862,44 @@ class Handler(BaseHTTPRequestHandler):
                 return self._mypos_post(body)
             if path == "/api/refresh":
                 eng = self.engine
-                for fn in (lambda: eng.tick(), eng.whale._tick, eng.whale2._tick, eng.chain._tick):
+                for fn in (lambda: eng.tick(), eng.chain._tick):
                     try:
                         fn()
                     except Exception:
                         pass
+                eng.watchlist.tick_all()
                 return self._json(200, {"ok": True, "ts": time.time()})
+            if path == "/api/whale/add":
+                eng = self.engine
+                addr = str(body.get("address", "")).strip()
+                label = str(body.get("label", "")).strip()
+                threshold = float(body.get("move_threshold_usd", MOVE_THRESHOLD_USD))
+                notify_tg = bool(body.get("notify_tg", True))
+                notify_email = bool(body.get("notify_email", True))
+                digest = bool(body.get("digest", True))
+                if not addr or not addr.startswith("0x"):
+                    return self._json(400, {"error": "地址必须以 0x 开头"})
+                result = eng.watchlist.add(addr, label=label or "", threshold=threshold,
+                                           notify_tg=notify_tg, notify_email=notify_email, digest=digest)
+                if "error" in result:
+                    return self._json(400, result)
+                return self._json(200, {"ok": True, "addr": result})
+            if path == "/api/whale/remove":
+                eng = self.engine
+                addr = str(body.get("address", "")).strip()
+                ok = eng.watchlist.remove(addr)
+                return self._json(200, {"ok": ok})
+            if path == "/api/whale/config":
+                eng = self.engine
+                addr = str(body.get("address", "")).strip()
+                result = eng.watchlist.config(addr, label=body.get("label"),
+                                               move_threshold_usd=body.get("move_threshold_usd"),
+                                               notify_tg=body.get("notify_tg"),
+                                               notify_email=body.get("notify_email"),
+                                               digest=body.get("digest"))
+                if result is None:
+                    return self._json(400, {"error": "未关注该地址"})
+                return self._json(200, {"ok": True, "addr": result})
         except (ValueError, TypeError):
             self._json(400, {"error": "请求格式错误"})
 
@@ -2786,9 +2959,14 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/api/state":
                 return self._json(200, eng.snapshot())
             if u.path == "/api/whale":
-                return self._json(200, eng.whale.get_snapshot())
-            if u.path == "/api/whale2":
-                return self._json(200, eng.whale2.get_snapshot())
+                eng = self.engine
+                addr = q.get("addr", "")
+                if addr:
+                    w = eng.watchlist.get(addr)
+                    return self._json(200, w.get_snapshot() if w else {"ok": False, "error": "未关注该地址"})
+                return self._json(200, {"addrs": eng.watchlist.list(), "snaps": eng.watchlist.all_snapshots()})
+            if u.path == "/api/whale/pnl":
+                return self._json(200, self.engine.watchlist.pnl())
             if u.path == "/api/chain":
                 return self._json(200, {"recent": eng.chain.recent(50), "pnl": eng.chain.pnl_summary()})
             if u.path == "/api/klines":

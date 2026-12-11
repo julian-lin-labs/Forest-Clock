@@ -9,8 +9,8 @@ ingest_with_quality_pipeline，验证：
 - 从 Raw 重放得到的 Clean 与原 Clean 逐行一致（含 available_at 列）。
 
 这不是 pytest 单元测试，是一个独立运行的脚本，输出人类可读的冒烟测试报告，
-供第六节交付打包使用。运行方式：
-    python smoke_test_phase1_fix.py
+供第六节交付打包使用。运行方式（仓库根目录）：
+    PYTHONPATH=src python docs/history/smoke_test_phase1_fix.py
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ import shutil
 import sys
 from datetime import datetime, timedelta, timezone
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "src"))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "src"))
 
 from common.schema import AssetClass, CryptoOhlcv1m, QualityFlag  # noqa: E402
 from quality.checks import QualityThresholds  # noqa: E402

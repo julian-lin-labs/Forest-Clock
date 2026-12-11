@@ -1,17 +1,13 @@
 [project]
-name = "tradingbox"
-version = "0.0.1"
-description = "TradingBox - 量化数据基础设施（V1.0: BTC/ETH 数据基线与验证系统）"
+name = "forest-clock"
+version = "0.1.0"
+description = "Forest Clock - 个人加密货币量化研究、风险监控与实时看板"
 requires-python = ">=3.10"
 readme = "README.md"
 
 dependencies = [
     "duckdb==1.1.3",
     "pyarrow==17.0.0",
-    "pandas==2.2.3",
-    "requests==2.32.3",
-    "pydantic==2.9.2",
-    "python-dateutil==2.9.0.post0",
     "pyyaml==6.0.2",
 ]
 
@@ -19,6 +15,7 @@ dependencies = [
 dev = [
     "pytest==8.3.3",
     "pytest-cov==5.0.0",
+    "pandas==2.2.3",
 ]
 
 [tool.pytest.ini_options]

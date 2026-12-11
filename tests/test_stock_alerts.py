@@ -91,8 +91,14 @@ def _digest_with_stocks(stock_list, stock_q):
     e.long_hour = {}
     e.last_alert = {}
     e.news = type("N", (), {"items": [], "highlights": lambda self: []})()
-    e.whale = type("W", (), {"format_digest": lambda self, zh=True: "🐋 巨鲸1号"})()
-    e.whale2 = type("W", (), {"format_digest": lambda self, zh=True: "🐋 巨鲸2号"})()
+    # watchlist mock：digest() 会遍历 list()，每个条目需有 address/label，并支持 get(addr) 返回有 format_digest 的对象
+    class _W:
+        def __init__(self, label): self.label = label
+        def format_digest(self, zh=True): return f"🐋 {self.label}"
+    e.watchlist = type("WL", (), {
+        "list": lambda self: [{"address": "0x1", "label": "巨鲸1号"}, {"address": "0x2", "label": "巨鲸2号"}, {"address": "0x3", "label": "巨鲸3号"}],
+        "get": lambda self, a: _W({"0x1": "巨鲸1号", "0x2": "巨鲸2号", "0x3": "巨鲸3号"}.get(a, "未知")),
+    })()
     e.models = {k: type("M", (), {"st_wf": lambda self: {"n": 0}, "st_live": lambda self: {"n": 0}})() for k in ds.KEYS}
     return e.digest()
 
