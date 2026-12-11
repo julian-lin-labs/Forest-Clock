@@ -134,6 +134,9 @@ DIP_COOLDOWN = 3600                                                   # 回撤�
 ROUND_STEP = {"BTCUSDT": 1000.0, "ETHUSDT": 100.0}
 ROUND_COOLDOWN = 3600                                                 # 同档 1 小时内不重复
 ALERT_EVENT_RETENTION_DAYS = int(os.environ.get("TB_ALERT_EVENT_RETENTION_DAYS", "90"))  # 告警事件历史保留天数（阶段 4 子项 1）
+ALERT_ACK_WINDOW_SEC = int(os.environ.get("TB_ALERT_ACK_WINDOW_SEC", "3600"))  # ack 后同 key 同方向重复推送抑制窗（秒，子项 2）
+ALERT_TYPES = ("fast_move", "dip", "round_level", "news", "whale", "chain")
+ALERT_SNOOZE_MAX_MIN = 1440
 FEEDS = {
     "CoinDesk": "https://www.coindesk.com/arc/outboundfeeds/rss/",
     "Cointelegraph": "https://cointelegraph.com/rss",
@@ -669,6 +672,7 @@ class Engine:
         )
         self.db = DB(dirp / "history.db")
         self._prune_alert_events_once(force=True)  # 子项 1：启动时按保留期清理告警事件历史
+        self.alert_controls_store = JsonStore(dirp / "alert_controls.json", {})  # 子项 2：ack/snooze 控制状态
         # 用户自定义：我的模拟持仓（手动登记）+ 关注的股票列表（可增删）
         self.mypos = JsonStore(dirp / "my_positions.json", {"rows": []})
         self.watch = JsonStore(dirp / "watch_stocks.json", {"list": STOCKS_SEED})
@@ -974,14 +978,124 @@ class Engine:
             pass
 
     def _alert_push(self, atype: str, key: str, direction, text: str,
-                    symbol=None, price=None, email: bool = True) -> None:
-        """统一告警推送入口：先走原有 notify.send（保持各调用点签名兼容），入队后落事件历史。"""
-        channels = self._alert_channels(email=email)
+                    symbol=None, price=None, email: bool = True, critical: bool = False) -> None:
+        """统一告警推送入口：先过告警中心门控（ack/snooze，重要事件绕过），再走原有 notify.send，入队后落事件历史。
+
+        被门控抑制时**仍落盘**（channels=importance:*;suppressed:*），历史不丢、可回放核对。
+        """
+        imp = "critical" if critical else "normal"
+        reason = self._alert_suppression(atype, key, direction, critical)
+        if reason:
+            self._record_alert_event(atype, key, direction, text, symbol=symbol, price=price,
+                                     channels=f"importance:{imp};suppressed:{reason}")
+            return
+        channels = f"importance:{imp};" + self._alert_channels(email=email)
         if email:
             self.notify.send(text)
         else:
             self.notify.send(text, email=False)
         self._record_alert_event(atype, key, direction, text, symbol=symbol, price=price, channels=channels)
+
+    # ---------- 告警中心控制：ack/snooze（阶段 4 子项 2） ----------
+    @staticmethod
+    def _norm_direction(direction) -> int | None:
+        try:
+            d = int(direction)
+        except (TypeError, ValueError):
+            return None
+        return d if d in (1, -1) else None
+
+    @classmethod
+    def _alert_center_key(cls, atype: str, key: str, direction=None) -> str:
+        base = f"{atype}:{key}"
+        d = cls._norm_direction(direction)
+        return f"{base}:{d}" if d is not None else base
+
+    def _controls_get(self) -> dict:
+        store = getattr(self, "alert_controls_store", None)
+        if store is not None:
+            return store.get()
+        return dict(getattr(self, "_alert_controls_mem", {}))
+
+    def _controls_set(self, data: dict) -> None:
+        store = getattr(self, "alert_controls_store", None)
+        if store is not None:
+            store.set(data)
+        else:
+            self._alert_controls_mem = data
+
+    def _alert_suppression(self, atype: str, key: str, direction, critical: bool = False) -> str | None:
+        """门控判定：返回 "snooze"/"ack" 表示抑制本次推送；重要事件（critical）一律绕过、不漏推。"""
+        if critical:
+            return None
+        ent = self._controls_get().get(self._alert_center_key(atype, key, direction))
+        if not ent:
+            return None
+        now = time.time()
+        if (ent.get("snooze_until") or 0) / 1000 > now:
+            return "snooze"
+        ack_ts = ent.get("ack_ts") or 0
+        if ack_ts and now - ack_ts / 1000 <= ALERT_ACK_WINDOW_SEC:
+            return "ack"
+        return None
+
+    def _control_update(self, atype: str, key: str, direction, **fields) -> dict:
+        data = self._controls_get()
+        ck = self._alert_center_key(atype, key, direction)
+        ent = dict(data.get(ck, {}))
+        ent.update(fields)
+        ent["updated_ts"] = int(time.time() * 1000)
+        data[ck] = ent
+        self._controls_set(data)
+        return {**ent, "center_key": ck}
+
+    def alert_ack(self, atype: str, key: str, direction=None) -> dict:
+        """确认告警：ack 窗口内同 key 同方向重复推送被抑制（重要事件绕过）。"""
+        return self._control_update(atype, key, direction, ack_ts=int(time.time() * 1000))
+
+    def alert_snooze(self, atype: str, key: str, direction=None, minutes=60) -> dict:
+        """静默告警：minutes 分钟内同 key 同方向推送被抑制（重要事件绕过），上限 1440 分钟。"""
+        try:
+            mins = int(minutes)
+        except (TypeError, ValueError):
+            mins = 60
+        mins = max(1, min(mins, ALERT_SNOOZE_MAX_MIN))
+        return self._control_update(atype, key, direction,
+                                    snooze_until=int((time.time() + mins * 60) * 1000))
+
+    def alert_clear(self, atype: str, key: str, direction=None) -> dict:
+        """清除某 key 的 ack/snooze 控制，恢复正常推送。"""
+        data = self._controls_get()
+        ck = self._alert_center_key(atype, key, direction)
+        data.pop(ck, None)
+        self._controls_set(data)
+        return {"center_key": ck, "cleared": True}
+
+    def alerts_recent(self, limit: int = 50, atype: str | None = None) -> list[dict]:
+        """告警中心列表：alert_events 倒序 + 解析重要性/抑制标志 + 叠加当前 ack/snooze 状态。"""
+        db = getattr(self, "db", None)
+        if db is None:
+            return []
+        lim = max(1, min(int(limit), 200))
+        sql = "SELECT id,ts,type,key,direction,symbol,price,summary,channels FROM alert_events"
+        args: tuple = ()
+        if atype:
+            sql += " WHERE type=?"
+            args = (atype,)
+        rows = db.all(sql + " ORDER BY id DESC LIMIT ?", args + (lim,))
+        controls = self._controls_get()
+        now = time.time()
+        for r in rows:
+            ch = r.get("channels") or ""
+            r["importance"] = "critical" if "importance:critical" in ch else "normal"
+            r["suppressed"] = "suppressed:" in ch
+            ck = self._alert_center_key(r["type"], r["key"], r.get("direction"))
+            ent = controls.get(ck, {})
+            r["center_key"] = ck
+            r["acked"] = bool(ent.get("ack_ts") and now - (ent["ack_ts"] or 0) / 1000 <= ALERT_ACK_WINDOW_SEC)
+            r["snoozed_until"] = ent.get("snooze_until")
+            r["snoozed"] = (ent.get("snooze_until") or 0) / 1000 > now
+        return rows
 
     def _fast_alert(self, sym: str, price: float, display: str | None = None,
                     threshold: float | None = None, unit: str = "USDT") -> None:
@@ -1002,12 +1116,19 @@ class Engine:
         name = NAMES[sym] if display is None else display
         if abs(ret) >= thr:
             d = 1 if ret > 0 else -1
-            if t - self.last_alert.get((sym, d), 0) > ALERT_COOLDOWN:
+            crit = abs(ret) >= 2 * thr
+            last_crit = getattr(self, "last_critical_alert", None)
+            if last_crit is None:
+                last_crit = self.last_critical_alert = {}
+            if (t - self.last_alert.get((sym, d), 0) > ALERT_COOLDOWN
+                    or (crit and t - last_crit.get((sym, d), 0) > ALERT_COOLDOWN)):  # 重要事件绕过冷却（仅本簇首次，子项 2）
                 self.last_alert[(sym, d)] = t
+                if crit:
+                    last_crit[(sym, d)] = t
                 self._alert_push("fast_move", f"{sym}:{d:+d}", d,
                                  f"⚠️ {name} 10 分钟内{'上涨' if d > 0 else '下跌'} {abs(ret):.2f}%\n"
                                  f"{buf[0][1]:,.2f} → {price:,.2f} {unit}",
-                                 symbol=sym, price=price)
+                                 symbol=sym, price=price, critical=abs(ret) >= 2 * thr)
 
     def _stock_fast_alert(self, code: str, price: float) -> None:
         """关注股票急涨急跌：复用 _fast_alert 的窗口/冷却/通知机制（阈值 STOCK_ALERT_PCT）。"""
@@ -1029,12 +1150,19 @@ class Engine:
         drawdown = (price / hi - 1) * 100
         if drawdown <= -DIP_PCT:
             t = time.time()
-            if t - self.last_dip.get(sym, 0) > DIP_COOLDOWN:
+            dcrit = drawdown <= -2 * DIP_PCT
+            last_crit = getattr(self, "last_critical_dip", None)
+            if last_crit is None:
+                last_crit = self.last_critical_dip = {}
+            if (t - self.last_dip.get(sym, 0) > DIP_COOLDOWN
+                    or (dcrit and t - last_crit.get(sym, 0) > DIP_COOLDOWN)):  # 重要回撤绕过冷却（仅本簇首次，子项 2）
                 self.last_dip[sym] = t
+                if dcrit:
+                    last_crit[sym] = t
                 self._alert_push("dip", sym, -1,
                                  f"🔻 {NAMES[sym]} 从近 {hours} 小时高点回撤 {drawdown:.1f}%\n"
                                  f"高点 {hi:,.2f} → 现价 {price:,.2f} USDT",
-                                 symbol=sym, price=price)
+                                 symbol=sym, price=price, critical=drawdown <= -2 * DIP_PCT)
 
     def _round_alert(self, sym: str, price: float) -> None:
         """整数关口穿越告警：BTC 每 1000、ETH 每 100 美元一档。跨界那刻推一次，同档冷却。"""
@@ -1436,6 +1564,15 @@ class Engine:
         w = self.watchlist.get(addr) if hasattr(self, "watchlist") else None
         send_tg = w.notify_tg if w else True
         send_email = w.notify_email if w else True
+        wkey = f"{event.get('label','')}:{event.get('kind','')}:{event.get('coin','')}"  # 事件无 address 字段，用标签+类型+币种作中心键
+        wdir = _event_direction(event.get("side"))
+        wcrit = abs(float(event.get("delta_usd") or 0)) >= 250_000
+        wimp = "critical" if wcrit else "normal"
+        reason = self._alert_suppression("whale", wkey, wdir, wcrit)
+        if reason:  # 子项 2 门控：抑制推送但仍落盘
+            self._record_alert_event("whale", wkey, wdir, text, symbol=event.get("coin"),
+                                     channels=f"importance:{wimp};suppressed:{reason}")
+            return
         try:
             if send_tg:
                 self.notify.send(text)
@@ -1446,17 +1583,25 @@ class Engine:
         if send_email and self.notify._email_allowed_now():
             email_attempted = True
             self._send_email(text, subject=f"🐋 {event.get('label','巨鲸')}异动 · {event.get('kind','')}")
-        channels = ",".join([
+        channels = f"importance:{wimp};" + ",".join([
             "telegram:queued" if send_tg else "telegram:disabled_by_config",
             "email:attempted_resend_direct" if email_attempted
             else "email:suppressed_dnd" if send_email else "email:disabled_by_config"])
-        self._record_alert_event("whale", f"{addr}:{event.get('kind','')}",
+        self._record_alert_event("whale", wkey,
                                  _event_direction(event.get("side")), text,
                                  symbol=event.get("coin"), price=None, channels=channels)
 
     def _on_chain_event(self, event: dict) -> None:
         """链上变动（噪音1）：营业时段发邮件 + 电报；夜间邮件静默。"""
         text = format_chain_event(event, DIGEST_LANG != "en")
+        ckey = f"chain:{event.get('label','')}:{event.get('addr','')}"
+        ccrit = abs(float(event.get("usd_at") or 0)) >= 100_000
+        cimp = "critical" if ccrit else "normal"
+        reason = self._alert_suppression("chain", ckey, None, ccrit)
+        if reason:  # 子项 2 门控：抑制推送但仍落盘
+            self._record_alert_event("chain", ckey, None, text, symbol=event.get("asset"),
+                                     channels=f"importance:{cimp};suppressed:{reason}")
+            return
         try:
             self.notify.send(text)   # 电报全天；邮件由 send 内部按静默规则拦截
         except Exception:
@@ -1465,9 +1610,9 @@ class Engine:
         if self.notify._email_allowed_now(False):
             email_attempted = True
             self._send_email(text, subject=f"🔗 链上变动 · {event.get('label','')}")
-        channels = ("telegram:queued,email:attempted_resend_direct" if email_attempted
+        channels = f"importance:{cimp};" + ("telegram:queued,email:attempted_resend_direct" if email_attempted
                     else "telegram:queued,email:suppressed_dnd")
-        self._record_alert_event("chain", f"chain:{event.get('label','')}:{event.get('addr','')}",
+        self._record_alert_event("chain", ckey,
                                  None, text, symbol=event.get("asset"), price=None, channels=channels)
 
     def _send_email(self, text: str, subject: str = "Forest Clock 通知") -> None:
@@ -1538,7 +1683,8 @@ class Engine:
                                      1 if n["impact"] > 0 else -1 if n["impact"] < 0 else 0,
                                      f"📰 [{'/'.join(n['tags'])}] 严重度{n['sev']} 影响分{n['impact']:+d}\n{n['title']}\n"
                                      f"来源：{'、'.join(n['src'])}\n{n['link']}",
-                                     symbol="/".join(n["tags"]) or None, price=None)
+                                     symbol="/".join(n["tags"]) or None, price=None,
+                                     critical=abs(n["impact"]) >= 50)
 
     # ---------- 后台线程 ----------
     def _news_loop(self, ev: threading.Event | None = None) -> None:
@@ -2115,7 +2261,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         path = urllib.parse.urlparse(self.path).path
         if path not in ("/api/ping", "/api/watch", "/api/mypos", "/api/refresh",
-                        "/api/whale/add", "/api/whale/remove", "/api/whale/config"):
+                        "/api/whale/add", "/api/whale/remove", "/api/whale/config",
+                        "/api/alerts/ack", "/api/alerts/snooze", "/api/alerts/clear"):
             return self._json(405, {"error": "不支持 POST"})
         try:
             if "application/json" not in (self.headers.get("Content-Type") or ""):
@@ -2132,6 +2279,20 @@ class Handler(BaseHTTPRequestHandler):
                 return self._watch_post(body)
             if path == "/api/mypos":
                 return self._mypos_post(body)
+            if path in ("/api/alerts/ack", "/api/alerts/snooze", "/api/alerts/clear"):
+                eng = self.engine
+                atype = str(body.get("type", "")).strip()
+                akey = str(body.get("key", "")).strip()
+                if atype not in ALERT_TYPES or not akey or len(akey) > 128:
+                    return self._json(400, {"error": "type/key 不合法"})
+                direction = body.get("direction")
+                if path == "/api/alerts/ack":
+                    ent = eng.alert_ack(atype, akey, direction)
+                elif path == "/api/alerts/snooze":
+                    ent = eng.alert_snooze(atype, akey, direction, body.get("minutes", 60))
+                else:
+                    ent = eng.alert_clear(atype, akey, direction)
+                return self._json(200, {"ok": True, "control": ent})
             if path == "/api/refresh":
                 eng = self.engine
                 for fn in (lambda: eng.tick(), eng.chain._tick):
@@ -2284,6 +2445,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, eng.hist_preds(q.get("k"), q.get("status", "all"), q.get("hit", "all"), num("limit", 40), num("offset", 0)))
             if u.path == "/api/hist/trades":
                 return self._json(200, eng.hist_trades(num("limit", 30)))
+            if u.path == "/api/alerts":
+                return self._json(200, {"events": eng.alerts_recent(num("limit", 50), q.get("type") or None)})
             if u.path in ("/api/hist/series", "/api/hist/marks"):
                 k = q.get("k", "")
                 if k not in KEYS:

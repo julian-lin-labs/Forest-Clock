@@ -1,0 +1,58 @@
+{
+  "alert_center_ack_scenario": {
+    "critical_episodes": 1,
+    "critical_episodes_covered": 1,
+    "critical_episodes_missed": 0,
+    "critical_pushed": 1,
+    "duplicate_share_4h": 0.0625,
+    "pushes": 16,
+    "pushes_by_symbol_dir": {
+      "BTCUSDT:+1": 7,
+      "BTCUSDT:-1": 5,
+      "ETHUSDT:+1": 2,
+      "ETHUSDT:-1": 2
+    }
+  },
+  "config": {
+    "ack_window_hours_scenario": 4,
+    "cooldown_sec": 3600,
+    "thresholds_pct": {
+      "BTCUSDT": 1.0,
+      "ETHUSDT": 1.5
+    },
+    "window_min": 10
+  },
+  "data_hash": "bb181692f336b07ad37093cae2a7e7e6252cc24f82d3b1fe05b98c136578098e",
+  "generated_at": "2026-12-11T16:01:13.670658+00:00",
+  "git_commit": "726d4a2",
+  "legacy_cooldown_only": {
+    "critical_episodes": 1,
+    "critical_episodes_covered": 0,
+    "critical_episodes_missed": 1,
+    "critical_pushed": 0,
+    "duplicate_share_4h": 0.2632,
+    "pushes": 19,
+    "pushes_by_symbol_dir": {
+      "BTCUSDT:+1": 9,
+      "BTCUSDT:-1": 5,
+      "ETHUSDT:+1": 2,
+      "ETHUSDT:-1": 3
+    }
+  },
+  "notes": [
+    "触发流由真实 1m 价格回放生成，不是线上 alert_events 事件样本（该表自子项 1 上线起积累，尚不足以回放）。",
+    "新门控情景为「推送后自动 ack 4h」，用于量化 ack 机制对重复推送的压制上限；真实 ack 由操作员经 /api/alerts/ack 触发。",
+    "重要事件按冷却间隔聚簇计数（同一突发多分钟触发只算一簇）；簇内至少推送一次记为覆盖。",
+    "回放同时暴露旧口径的漏推路径：重要簇若发生在普通推送冷却内会被整体吞掉；新口径下重要事件绕过冷却与 ack，引擎 fast/dip 路径同步此规则。"
+  ],
+  "raw_critical": 3,
+  "raw_triggers": 77,
+  "window": {
+    "bars": {
+      "BTCUSDT": 4320,
+      "ETHUSDT": 4320
+    },
+    "end": "2026-12-11T15:58:00+00:00",
+    "start": "2026-12-08T15:59:00+00:00"
+  }
+}

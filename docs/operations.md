@@ -60,6 +60,24 @@ PYTHONPATH=src .venv/bin/python -m run_ingest \
   （`DB.prune_alert_events`）。本子项上线前的历史事件无法回溯（旧表没有事件级数据）。
 - 查询示例：`SELECT type, COUNT(*), MIN(ts), MAX(ts) FROM alert_events GROUP BY type;`
 
+### 2.2 告警中心门控（阶段 4 子项 2）
+
+- 控制状态：`data/dashboard/alert_controls.json`，按中心键
+  `{type}:{key}[:{direction}]` 存 `ack_ts` / `snooze_until`（操作员经
+  `/api/alerts/ack|snooze|clear` 写入，参数 `type` 须为六类之一，
+  `key` 非空且 ≤128 字符，snooze 分钟数钳制 1–1440）。
+- 门控语义（同 key 同方向）：ack 后 `ALERT_ACK_WINDOW_SEC`（默认 3600s）内、
+  snooze 到期前，普通事件不再推送，但**仍落盘**（`channels` 含
+  `importance:*;suppressed:ack|snooze`），历史完整可回放核对。
+- 重要性分级（critical 绕过 ack、snooze 与冷却，仅本簇首次推送、防刷屏）：
+  急涨急跌 `|ret|≥2×阈值`、回撤 `≤−2×DIP_PCT`、新闻 `|impact|≥50`、
+  巨鲸 `|delta_usd|≥250,000`、链上 `|usd_at|≥100,000`；关口事件恒为普通级。
+- 列表接口：`GET /api/alerts?limit=50&type=fast_move` 返回事件并标注
+  `importance` / `suppressed` / 当前 `acked` / `snoozed` 状态。
+- 回放证据：`scripts/replay_alert_center.py` 用真实 1m 价格生成触发流，
+  对比旧冷却与新门控的推送数/重复占比/重要簇覆盖，报告入
+  `experiments/*stage4_alert_replay*`。
+
 ### 3. 备份与恢复说明
 
 需要备份的数据分两部分：
