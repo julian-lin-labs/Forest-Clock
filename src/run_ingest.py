@@ -422,7 +422,8 @@ def run_backfill(symbol: str, start: datetime, end: datetime, data_root: str,
         f"Clean 物化后共 {pipeline_result['clean_rows']} 条，"
         f"隔离 {pipeline_result['quarantined_rows']} 条，失败 {len(result.failed_days)} 天。"
     )
-    return 0
+    # 打回项 2：有失败日期时退出码为 1（不再因 records 非空就掩盖失败）
+    return 1 if result.failed_days else 0
 
 
 def run_sample(symbol: str, data_root: str, thresholds: QualityThresholds | None = None,
@@ -431,13 +432,19 @@ def run_sample(symbol: str, data_root: str, thresholds: QualityThresholds | None
 
     为阶段 2 总验收「全新环境约 10 分钟采 7 天 BTC/ETH K线+资金费」提供一键入口。
     复用 run_backfill（K线）与 run_derivatives（资金费率），不新增业务逻辑。
+
+    日期口径（打回项 2）：以昨日（UTC）为最后一个完整日，区间恰好 days 个日历日，
+    不含今日——今日每日归档尚不存在，纳入必然产生一个 failed_day 且掩盖真实失败。
+    失败传递：任一阶段 failed_days>0 时退出码为 1（覆盖 run_backfill 有记录仍回 0 的缺口）。
     """
-    end = utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
-    start = end - timedelta(days=max(1, days))
-    print(f"[{symbol}] 一键短区间回补：最近 {days} 天（{start.date()} ~ {end.date()}）")
+    today = utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
+    end = today - timedelta(days=1)          # 最后一个完整日：昨日
+    start = end - timedelta(days=max(1, days) - 1)   # 含首尾恰好 days 个日历日
+    print(f"[{symbol}] 一键短区间回补：最近 {days} 个完整日（{start.date()} ~ {end.date()}，不含今日）")
     rc = run_backfill(symbol, start, end, data_root, thresholds)
     rc2 = run_derivatives(symbol, start, end, data_root)
-    return rc or rc2
+    # 失败传递：任一阶段非 0 即整体非 0（成功为 0，失败取第一个非 0 的值）
+    return rc if rc else rc2
 
 
 def main(argv: list[str] | None = None) -> int:

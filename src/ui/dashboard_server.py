@@ -565,17 +565,18 @@ class DB:
         self.c = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None)
         self.c.execute("PRAGMA journal_mode=WAL")
         self.c.execute("PRAGMA synchronous=NORMAL")
-        self.c.executescript(SCHEMA)
-        # 数据库结构版本管理（子项 4）：PRAGMA user_version 记录结构版本，
-        # 打开已有库时校验，版本高于当前代码（来自未来版本）则报错拒绝启动，
-        # 版本低于当前代码（旧库）则写入新版本号（本阶段无破坏性迁移，仅记录版本）。
+        # 数据库结构版本管理（子项 4 打回项 4）：先查版本、通过后再建表，
+        # 避免高版本库在被拒绝前已被旧代码写入（建表/索引）；拒绝路径关闭连接。
+        # 版本低于当前代码（旧库）则写入当前 SCHEMA_VERSION（本阶段无破坏性迁移，仅记录版本）。
         db_ver = self.c.execute("PRAGMA user_version").fetchone()[0]
         if db_ver > SCHEMA_VERSION:
+            self.c.close()
             raise RuntimeError(
                 f"数据库结构版本 {db_ver} 高于当前代码支持的 {SCHEMA_VERSION}，拒绝启动（请升级代码或恢复兼容备份）"
             )
         if db_ver < SCHEMA_VERSION:
             self.c.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+        self.c.executescript(SCHEMA)
 
     @property
     def schema_version(self) -> int:

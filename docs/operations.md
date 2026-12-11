@@ -35,6 +35,8 @@ PYTHONPATH=src .venv/bin/python -m run_ingest \
 
 `--mode sample` 内部依次调用 `run_backfill`（K线，走完整质量流水线 Raw→Clean）与 `run_derivatives`（资金费率，Raw 层），不新增业务逻辑。精确区间仍用 `--mode backfill --start --end`。
 
+日期口径（打回项 2）：`--mode sample` 以**昨日（UTC）为最后一个完整日**，区间恰好 `--sample-days` 个日历日、**不含今日**——今日每日归档尚不存在，纳入必然产生一个 failed_day。`run_backfill` 在 `failed_days` 非空时退出码为 1（不因 records 非空而掩盖失败），`run_sample` 传递任一阶段非 0 退出码。
+
 ### 2. 数据库结构版本（dashboard_server SQLite）
 
 - `dashboard_server.py` 定义 `SCHEMA_VERSION = 1`（结构变更时 +1）。
@@ -65,7 +67,9 @@ PYTHONPATH=src .venv/bin/python -m run_ingest \
 # 备份 SQLite（一致性快照）+ 分层数据 + 状态文件，产出 data/backups/backup-<ts>.tar.gz
 bash scripts/backup.sh
 
-# 恢复（覆盖前会先将现有目录改名为 <dir>.bak-<ts>）
+# 恢复（打回项 1 重写：先解包到临时 staging，校验 tar 完整性与 schema 版本通过后才做目录交换；
+# 校验失败时原 data/ 原封不动。现有 data/ 改名 data.bak-<ts> 留底（不自动删除），
+# data/backups/ 若在交换前存在会留在 data.bak-<ts>/backups/，恢复后新 data/backups/ 需重新备份生成。）
 bash scripts/restore.sh data/backups/backup-<ts>.tar.gz
 ```
 
