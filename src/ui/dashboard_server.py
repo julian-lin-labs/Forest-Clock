@@ -60,6 +60,7 @@ from market_client import HOSTS, YRANGES, BinanceClient, Yahoo, clip, log  # noq
 from notifier import DND_START_H, DND_START_M, DND_END_H, DND_END_M, WEIXIN_TARGET, EMAIL_HOST, EMAIL_PORT, EMAIL_USER, EMAIL_PASS, EMAIL_TO, EMAIL_FROM_NAME, TG_FILE, tg_call, Notifier, setup_telegram, ENS_ETA  # noqa: E402
 from account import compute_accounts as _acct_compute_accounts, normalize_stock_list as _acct_normalize_stock_list, position_lines as _acct_position_lines  # noqa: E402
 from fundamentals import get_fundamentals as _get_fundamentals  # noqa: E402
+from broker_sync import fetch_broker_positions as _broker_fetch  # noqa: E402
 from ingest.binance_client import BinancePublicClient as _BinancePublicClient  # noqa: E402（风险面板资金费率，只读公开接口）
 
 # 急涨急跌/回撤/整关口告警阈值
@@ -2095,6 +2096,36 @@ class Engine:
         except Exception:
             return ent[1] if ent else None
 
+    def broker_panel(self) -> dict:
+        """券商模拟盘只读同步（子项 4）：默认未配置禁用；配置后 GET 拉取、60s 缓存，失败回退上次成功并标 stale。"""
+        url = (os.environ.get("TB_BROKER_SYNC_URL") or "").strip()
+        token = (os.environ.get("TB_BROKER_SYNC_TOKEN") or "").strip() or None
+        cache = getattr(self, "_broker_cache", None)
+        if cache is None:
+            cache = self._broker_cache = {}
+        ent = cache.get("snap")
+        now = time.time()
+        if not url:
+            return {"configured": False, "ok": False, "positions": [], "fetched_at": None,
+                    "stale": True, "error": "未配置券商同步（TB_BROKER_SYNC_URL）",
+                    "note": "只读同步未启用，不影响手动账户与模拟仓。"}
+        if ent and now - ent[0] < 60:
+            snap = dict(ent[1])
+            snap["stale"] = now - (snap.get("fetched_at") or now) > 300
+            return snap
+        fresh = _broker_fetch(url, token)
+        if fresh.get("ok"):
+            cache["snap"] = (now, fresh)
+            fresh["stale"] = False
+            return fresh
+        if ent:  # 拉取失败：回退上次成功快照并标 stale（不清空已有持仓镜像）
+            snap = dict(ent[1])
+            snap["stale"] = True
+            snap["error"] = fresh.get("error")
+            return snap
+        fresh["stale"] = True
+        return fresh
+
     def risk_panel(self) -> dict:
         """账户风险面板（子项 4，只读不下单）：策略模拟仓 + 手动账户的持仓/保证金/强平(止损)距离/资金费预估。
 
@@ -2153,6 +2184,7 @@ class Engine:
             "last_cycle_ts": last_cycle,
             "sim_positions": sim,
             "manual_positions": manual_positions,
+            "broker": self.broker_panel(),
             "manual": {
                 "spot_equity": manual["spot"]["equity"], "futures_equity": manual["futures"]["equity"],
                 "futures_margin": manual["futures"]["margin"], "wallet": manual["wallet"],
@@ -2168,6 +2200,7 @@ class Engine:
                 {"name": "策略模拟仓位", "detail": f"内存状态，随预测周期刷新（{CYCLE_SEC}s）", "refresh_sec": CYCLE_SEC},
                 {"name": "手动账户", "detail": "my_positions.json + 实时价格", "refresh_sec": None},
                 {"name": "资金费率", "detail": "Binance premiumIndex 公开接口，缓存 60s；预估为下一结算周期口径", "refresh_sec": 60},
+                {"name": "券商模拟盘", "detail": "TB_BROKER_SYNC_URL 只读 GET 同步（未配置则禁用），缓存 60s、失败标 stale；与手动/模拟分开标注", "refresh_sec": 60},
                 {"name": "行情/周期", "detail": "status.last_cycle；距今 >2 周期标记 stale", "refresh_sec": CYCLE_SEC},
             ],
             "note": "只读面板，不下单。模拟仓位无真实爆仓：止损距离指模拟止损价距离（长线无止损为 null）；手动合约强平价为逐仓近似（不含维持保证金率）；资金费预估正值=预计支出、负值=预计收入。",

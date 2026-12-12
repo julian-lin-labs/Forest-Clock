@@ -507,6 +507,9 @@ async function renderRisk(){try{const r=await api('/api/risk');const b=$('#riskb
  lines.push(h('div',{},h('b',{},'汇总：'),'模拟名义 '+fmt(r.totals.sim_notional,0)+' U · 浮盈 '+fmt(r.totals.sim_upnl,2)+' U · 手动合约保证金 '+fmt(r.totals.manual_futures_margin,2)+' U · 资金费预估(8h) '+(r.totals.funding_est_8h_total==null?'—':sg(r.totals.funding_est_8h_total,2)+' U')));
  for(const p of r.sim_positions)lines.push(h('div',{},p.key+'：'+(p.side>0?'多':p.side<0?'空':'空仓')+' 名义 '+fmt(p.notional,0)+' U · 浮盈 '+sg(p.upnl,2)+' U · 止损距离 '+(p.stop_distance_pct==null?'—（无止损）':pct(p.stop_distance_pct))+' · 资金费预估 '+(p.funding_est_8h==null?'—':sg(p.funding_est_8h,2)+' U')));
  for(const p of r.manual_positions)lines.push(h('div',{},'手动'+(p.account==='futures'?'合约':'现货')+' '+p.sym+'：'+(p.side>0?'多':'空')+' '+fmt(p.qty,4)+' · 保证金 '+fmt(p.margin,2)+' U · 强平距离 '+(p.liq_distance_pct==null?'—':pct(p.liq_distance_pct))+' · 资金费预估 '+(p.funding_est_8h==null?'—':sg(p.funding_est_8h,2)+' U')));
+ const bk=r.broker||{};
+ lines.push(h('div',{},'券商模拟盘（只读同步）：'+(!bk.configured?'未配置':bk.ok?('持仓 '+(bk.positions||[]).length+' 笔'+(bk.stale?' · 数据过期':'')):'同步失败'+(bk.error?'：'+bk.error:''))));
+ for(const p of (bk.positions||[]))lines.push(h('div',{},'券商 '+p.sym+'：'+(p.side>0?'多':'空')+' '+fmt(p.qty,4)+' @ '+fmt(p.entry,2)));
  lines.push(h('div',{class:'sub'},r.sources.map(s=>s.name+'：'+s.detail).join('；')));
  b.replaceChildren(...lines)}catch(e){const b=$('#riskbody');if(b)b.textContent='风险数据加载失败：'+e.message}}
 async function alertAct(act,ev){try{const j=await postJSON('/api/alerts/'+act,{type:ev.type,key:ev.key,direction:ev.direction,minutes:60});
@@ -527,7 +530,8 @@ async function renderAlerts(force){const now=Date.now();if(!force&&S._alertsAt&&
   rb.replaceChildren(h('div',{},h('span',{class:'chip '+(rk.stale?'bad':'ok')},rk.stale?'数据可能过期':'数据新鲜'),h('span',{class:'sub'},' as_of '+(rk.as_of||'—'))),
    h('div',{},'模拟名义 '+fmt(rk.totals.sim_notional,0)+' U · 浮盈 '+fmt(rk.totals.sim_upnl,2)+' U · 资金费预估(8h) '+(rk.totals.funding_est_8h_total==null?'—':sg(rk.totals.funding_est_8h_total,2)+' U')),
    ...rk.sim_positions.filter(p=>p.side).map(p=>h('div',{},p.key+'：'+(p.side>0?'多':'空')+' 名义 '+fmt(p.notional,0)+' U · 止损距离 '+(p.stop_distance_pct==null?'—（无止损）':fmt(p.stop_distance_pct,2)+'%'))),
-   ...rk.manual_positions.filter(p=>p.account==='futures').map(p=>h('div',{},'手动合约 '+p.sym+'：保证金 '+fmt(p.margin,2)+' U · 强平距离 '+(p.liq_distance_pct==null?'—':fmt(p.liq_distance_pct,2)+'%'))));
+   ...rk.manual_positions.filter(p=>p.account==='futures').map(p=>h('div',{},'手动合约 '+p.sym+'：保证金 '+fmt(p.margin,2)+' U · 强平距离 '+(p.liq_distance_pct==null?'—':fmt(p.liq_distance_pct,2)+'%'))),
+   h('div',{},'券商模拟盘：'+(!rk.broker||!rk.broker.configured?'未配置':rk.broker.ok?('持仓 '+(rk.broker.positions||[]).length+' 笔'+(rk.broker.stale?' · 过期':'')):'同步失败')));
  }catch(e){box.replaceChildren(h('div',{class:'sub'},'告警数据加载失败：'+e.message))}}
 $('#arefresh').onclick=()=>renderAlerts(true);
 function renderTrades(){const rows=S.trades||[],shown=S.trAll?rows:rows.slice(0,5);
