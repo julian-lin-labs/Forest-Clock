@@ -12,11 +12,13 @@ DESIGN_TOKENS = {
     "light": {"bg": "#f1f1ef", "card": "#fcfdfc", "fg": "#1d2b24", "mu": "#4d5a52", "bd": "#d9ded9",
               "up": "#0e7a3d", "dn": "#c2253d", "ac": "#195432", "tag": "#e3efe5",
               "brand": "#195432", "brand-mid": "#67957a", "brand-soft": "#d1e4d4", "brand-paper": "#f1f1ef",
+              "hdr-bg": "#195432", "hdr-grad": "#1d6440", "hdr-fg": "#f4f8f4",
               "warn-bg": "#fdf3d7", "warn-fg": "#6b5200", "warn-bd": "#e6cf8a",
               "sh": "0 1px 2px rgba(16,24,40,.06)"},
     "dark": {"bg": "#0d1512", "card": "#16211b", "fg": "#e6ece7", "mu": "#9db3a4", "bd": "#26352c",
              "up": "#2bc48f", "dn": "#f0586e", "ac": "#8fd8ae", "tag": "#1e2d24",
              "brand": "#8fd8ae", "brand-mid": "#67957a", "brand-soft": "#234534", "brand-paper": "#f1f1ef",
+             "hdr-bg": "#16211b", "hdr-grad": "#1c2b21", "hdr-fg": "#e6ece7",
              "warn-bg": "#2a2410", "warn-fg": "#e8cf7a", "warn-bd": "#4a3f17", "sh": "none"},
     "space": {"sp1": "4px", "sp2": "8px", "sp3": "12px", "sp4": "14px", "sp5": "20px"},
     "radius": {"r-xs": "4px", "r-sm": "8px", "r-md": "12px", "r-lg": "14px", "r-pill": "999px"},
@@ -57,16 +59,16 @@ _PAGE_TEMPLATE = r"""<!doctype html>
 <style>
 __TOKENS_CSS__
 *{box-sizing:border-box}html{-webkit-text-size-adjust:100%}
-body{margin:0;background:var(--bg);color:var(--fg);font:var(--fs-base)/1.5 var(--font-ui);padding-bottom:70px}
+body{margin:0;background:linear-gradient(180deg,var(--brand-soft) 0,var(--bg) 240px);color:var(--fg);font:var(--fs-base)/1.5 var(--font-ui);padding-bottom:70px}
 .price,.stats b,td,.kv{font-variant-numeric:tabular-nums}
 .up{color:var(--up)}.dn{color:var(--dn)}.mu{color:var(--mu)}b{font-weight:600}
-.hdr{position:sticky;top:0;z-index:5;background:var(--card);border-bottom:1px solid var(--bd);padding:8px 14px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
-.brand{display:inline-flex;align-items:center;gap:var(--sp2);font-weight:700;font-size:var(--fs-lg);color:var(--brand)}.logo{width:34px;height:34px;border-radius:var(--r-sm);object-fit:cover;background:var(--brand-paper)}.nav{display:flex;gap:4px}.nav a{padding:6px 12px;border-radius:var(--r-sm);color:var(--mu);text-decoration:none;font-weight:600}.nav a.on{background:var(--brand-soft);color:var(--brand)}
+.hdr{position:sticky;top:0;z-index:5;background:linear-gradient(90deg,var(--hdr-bg),var(--hdr-grad));border-bottom:3px solid var(--brand-soft);padding:8px 14px;display:flex;align-items:center;gap:12px;flex-wrap:wrap;color:var(--hdr-fg)}
+.brand{display:inline-flex;align-items:center;gap:var(--sp2);font-weight:700;font-size:var(--fs-lg);color:var(--hdr-fg)}.logo{width:34px;height:34px;border-radius:var(--r-sm);object-fit:cover;background:var(--brand-paper)}.nav{display:flex;gap:4px}.nav a{padding:6px 12px;border-radius:var(--r-sm);color:var(--hdr-fg);text-decoration:none;font-weight:600}.nav a.on{background:var(--brand-soft);color:var(--fg)}
 .chips{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap}
 .chip{font-size:var(--fs-xs);padding:2px 9px;border-radius:var(--r-pill);background:var(--tag);color:var(--mu);white-space:nowrap}.chip.ok{color:var(--up)}.chip.bad{color:var(--dn)}
 .wrap{max-width:1180px;margin:0 auto;padding:var(--sp4)}
 .card{background:var(--card);border:1px solid var(--bd);border-radius:var(--r-lg);padding:var(--sp4);margin-bottom:var(--sp4);box-shadow:var(--sh)}
-.card h2{font-size:15px;margin:0 0 10px;display:flex;align-items:center;gap:8px}
+.card h2{font-size:15px;margin:0 0 10px;display:flex;align-items:center;gap:8px;color:var(--brand)}
 .seg{display:inline-flex;gap:6px;flex-wrap:wrap}.seg button{border:1px solid var(--bd);background:var(--card);color:var(--fg);border-radius:var(--r-pill);padding:5px 13px;cursor:pointer;font-size:13px}.seg button.on{background:var(--brand);color:var(--card);border-color:var(--brand)}
 .price{font-size:var(--fs-price);font-weight:700;letter-spacing:-.5px;line-height:1.1}.sub{font-size:var(--fs-sm);color:var(--mu)}
 .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 0}.sp{flex:1}
@@ -102,8 +104,8 @@ table td,table th{padding:6px 7px}
 .sres .r:first-child{border-top:0}.sres .r b{min-width:56px}.sres .r .sp{flex:1}
 .view{display:none}.view.on{display:block}
 @media(max-width:820px){.two,.three{grid-template-columns:1fr}.price{font-size:32px}canvas{height:300px}.nav{display:none}.wrap{padding:10px}.hdr{padding:8px 10px}
- .bnav{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:6;background:var(--card);border-top:1px solid var(--bd);padding-bottom:env(safe-area-inset-bottom)}
- .bnav a{flex:1;text-align:center;padding:10px 0 8px;color:var(--mu);text-decoration:none;font-size:12px;font-weight:600}.bnav a.on{color:var(--ac)}.bnav a{min-height:44px}.seg button,.btn,select,.inp{min-height:44px}.bnav a i{display:block;font-style:normal;font-size:18px;line-height:1.1}}
+ .bnav{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:6;background:var(--card);border-top:2px solid var(--brand-soft);padding-bottom:env(safe-area-inset-bottom)}
+ .bnav a{flex:1;text-align:center;padding:10px 0 8px;color:var(--mu);text-decoration:none;font-size:12px;font-weight:600}.bnav a.on{color:var(--ac)}.bnav a{min-height:44px}.seg button,.btn,select,.inp{min-height:44px}.bnav a svg{display:block;margin:0 auto 2px}}
 </style>
 <script>
 (async function() {
@@ -204,7 +206,7 @@ table td,table th{padding:6px 7px}
 </div>
 
 <div class="view" id="v-pos">
- <div class="card"><h2>💼 我的模拟账户<span class="sub">现货 + 合约（独立账户 / 逐仓），统一总资产</span></h2>
+ <div class="card"><h2>我的模拟账户<span class="sub">现货 + 合约（独立账户 / 逐仓），统一总资产</span></h2>
   <div class="kv" id="wallet"></div>
   <div class="seg" id="accttab" style="margin:10px 0"></div>
   <div id="acct-body"></div>
@@ -320,12 +322,17 @@ const mc=new Chart($('#cv'),{mode:'time',sym:'BTCUSDT',range:'24h',url:(c,t)=>`/
 const sc=new Chart($('#cv2'),{mode:'index',sym:'NVDA',range:'1d',url:(c,t)=>`/api/sklines?symbol=${c.sym}&range=${c.range}${t?'&tail='+t:''}`});
 
 /* ---------- 导航 ---------- */
-const VIEWS=[['market','行情','📈'],['pos','仓位','💼'],['alerts','告警','🚨'],['news','新闻','📰']];
+/* 底部导航图标：统一描边 SVG（24 网格、1.8 stroke、currentColor），替代 emoji（ui-ux-pro-max P4: SVG icons, no emoji；icons 库无导航条目命中时按通用规范手绘回退） */
+function svgIcon(paths){const s=document.createElementNS('http://www.w3.org/2000/svg','svg');s.setAttribute('viewBox','0 0 24 24');s.setAttribute('width','20');s.setAttribute('height','20');s.setAttribute('fill','none');s.setAttribute('stroke','currentColor');s.setAttribute('stroke-width','1.8');s.setAttribute('stroke-linecap','round');s.setAttribute('stroke-linejoin','round');s.setAttribute('aria-hidden','true');for(const d of paths){const p=document.createElementNS('http://www.w3.org/2000/svg','path');p.setAttribute('d',d);s.appendChild(p)}return s}
+const NAVICONS={market:['M3 17l5-6 4 3 6-8','M3 21h18'],pos:['M4 8h16v11H4z','M4 8l2-4h12l2 4','M9 21v-5h6v5H9z'],alerts:['M18 9a6 6 0 10-12 0c0 6-2 7-2 7h16s-2-1-2-7','M10 20a2.2 2.2 0 004 0'],news:['M5 5h12v14H6a2 2 0 01-2-2V5z','M17 8h2v9','M8 9h5M8 13h5']};
+const VIEWS=[['market','行情','market'],['pos','仓位','pos'],['alerts','告警','alerts'],['news','新闻','news']];
+async function refreshWhaleFast(){try{const w=await api('/api/whale');if(S.state&&w&&w.addrs){S.state.whale=w;renderWhaleList()}}catch(e){}}
 function nav(){const cur=(location.hash||'#market').slice(1);const v=['market','pos','alerts','news'].includes(cur)?cur:'market';
  ['market','pos','alerts','news'].forEach(x=>$('#v-'+x).classList.toggle('on',x===v));
  $('#nav').replaceChildren(...VIEWS.map(x=>h('a',{href:'#'+x[0],class:x[0]===v?'on':'',...(x[0]===v?{'aria-current':'page'}:{})},x[1])));
- $('#bnav').replaceChildren(...VIEWS.map(x=>h('a',{href:'#'+x[0],class:x[0]===v?'on':'',...(x[0]===v?{'aria-current':'page'}:{})},h('i',{},x[2]),x[1])));
+ $('#bnav').replaceChildren(...VIEWS.map(x=>h('a',{href:'#'+x[0],class:x[0]===v?'on':'',...(x[0]===v?{'aria-current':'page'}:{})},svgIcon(NAVICONS[x[2]]),x[1])));
  if(v==='market'){setTimeout(()=>{mc.draw();if(S.mtop==='stock')sc.draw()},0)}
+ if(v==='pos')refreshWhaleFast();
  if(v==='alerts')renderAlerts(true)}
 window.addEventListener('hashchange',nav);
 
@@ -595,7 +602,7 @@ function renderAcct(){const st=S.state;if(!st||!st.myacct)return;const A=st.myac
   h('span',{class:'sub'},'本金'),h('span',{},fmt(W.principal,2)+' U'),
   h('span',{class:'sub'},'盈亏'),h('b',{class:cls(W.pnl)},sg(W.pnl,2)+' U'+(W.pnl_pct==null?'':'（'+sg(W.pnl_pct,2)+'%）')));
  const a=A[S.acctAcct];
- seg($('#accttab'),[['spot','📈 现货'],['futures','⚙️ 合约（逐仓）']],S.acctAcct,k=>{S.acctAcct=k;S.acctSig=null;renderAcct()});
+ seg($('#accttab'),[['spot','现货'],['futures','合约（逐仓）']],S.acctAcct,k=>{S.acctAcct=k;S.acctSig=null;renderAcct()});
  const body=$('#acct-body');
  // 表单只在账户/本金/持仓结构变化时重建，避免 3s 轮询清空正在输入的内容
  const sig=[S.acctAcct,a&&a.principal,a&&a.positions?a.positions.length:0,a&&a.positions?a.positions.map(p=>p.id+':'+p.qty.toFixed(6)).join(','):''].join('|');
@@ -750,8 +757,8 @@ function renderTop(){const st=S.state;if(!st)return;
  const errs=Object.entries(st.status.errors||{}).map(([k,v])=>k+': '+v);warn(errs.length?'注意：'+errs.join('；'):'');
  $('#cPhase').textContent=st.status.phase+(st.status.last_cycle?' · 预测 '+tm(st.status.last_cycle*1000):'');
  const t=st.telegram,c=$('#cTg');c.className='chip '+(t.enabled&&!t.err?'ok':t.enabled?'bad':'');c.textContent=t.enabled?(t.err?'电报异常':'电报已连接'):'电报未配置'}
-async function poll(){try{S.state=await api('/api/state');renderTop();renderWhaleList();if(S.whaleSel)renderWhaleAddr(S.whaleSel,'w'+S.whaleSel.slice(-4));renderChain();const v=(location.hash||'#market').slice(1);
- if(v==='market'){$('#monsum').textContent='巨鲸实时持仓 · 链上变动实时推送';renderMarket()}else if(v==='pos'){renderPos()}else if(v==='alerts'){renderAlerts(false)}else if(v==='news'){renderNews()}}catch(e){warn('状态获取失败：'+e.message)}}
+async function poll(){if(S._polling)return;S._polling=true;try{S.state=await api('/api/state');renderTop();renderWhaleList();if(S.whaleSel)renderWhaleAddr(S.whaleSel,'w'+S.whaleSel.slice(-4));renderChain();const v=(location.hash||'#market').slice(1);
+ if(v==='market'){$('#monsum').textContent='巨鲸实时持仓 · 链上变动实时推送';renderMarket()}else if(v==='pos'){renderPos()}else if(v==='alerts'){renderAlerts(false)}else if(v==='news'){renderNews()}}catch(e){warn('状态获取失败：'+e.message)}finally{S._polling=false}}
 async function whoami(){try{const w=await api('/api/whoami');const c=$('#cAcc');c.textContent=w.mode==='tailscale'?'Tailscale'+(w.user?' · '+w.user.split('@')[0]:''):'本机';c.className='chip ok'}catch(e){$('#cAcc').textContent='连接异常';$('#cAcc').className='chip bad'}}
 async function ping(){const c=$('#cAcc'),t0=performance.now();try{const r=await fetch('/api/ping',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({t:Date.now()})}),j=await r.json();if(!r.ok)throw new Error(j.error||r.status);
  c.textContent=(j.mode==='tailscale'?'Tailscale':'本机')+' ✓ '+Math.round(performance.now()-t0)+'ms'}catch(e){c.textContent='测试失败：'+e.message;c.className='chip bad'}}

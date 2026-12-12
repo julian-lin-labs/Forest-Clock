@@ -1968,6 +1968,13 @@ class Engine:
     # ---------- 我的模拟账户（现货 + 合约，独立账户 / 逐仓 / 统一总资产） ----------
 
     def _px(self, sym: str):
+        """现价优先取内存行情（tick 已刷新），缺失才打 Binance ticker —— 此前每次快照都发网络请求，是 /api/state 4.3s 的根因（阶段 7 第一验收修复）。"""
+        try:
+            pr = (getattr(self, "prices", {}) or {}).get(SYM.get(sym, sym))
+            if pr and pr.get("price"):
+                return float(pr["price"])
+        except Exception:
+            pass
         try:
             return float(self.bn.ticker(SYM[sym])["price"])
         except Exception:
@@ -2157,6 +2164,7 @@ class Engine:
             self.sethealth("warmup", True)
         self.tick()
         self.sethealth("market_tick", True)
+        threading.Thread(target=lambda: self._safe_snapshot_warm(), daemon=True).start()  # 预热快照缓存，首访不冷组装
         for fn, name in ((self._news_loop, "news"), (self._cycle_loop, "cycle"), (self._stock_loop, "stocks"), (self._digest_loop, "digest")):
             self._spawn(fn, name)  # 注册到线程注册表，带独立停止 Event
         self._spawn(self._equity_loop, "equity")
@@ -2195,7 +2203,39 @@ class Engine:
         self.stats_cache[sym] = (time.time(), out)
         return out
 
+    def _safe_snapshot_warm(self) -> None:
+        try:
+            self.snapshot()
+        except Exception:
+            pass
+
     def snapshot(self) -> dict:
+        """快照缓存（阶段 7 第一验收：慢修复）：5s TTL 内直返缓存；过期时先返旧值并后台单飞刷新（stale-while-revalidate），冷启动才同步组装一次。ts 每次刷新为当前时刻。"""
+        now = time.time()
+        cache = getattr(self, "_snap_cache", None)
+        if cache and now - cache[0] < 5:
+            out = dict(cache[1]); out["ts"] = now; return out
+        if cache:
+            if not getattr(self, "_snap_refreshing", False):
+                self._snap_refreshing = True
+
+                def _refresh():
+                    try:
+                        payload = self._build_snapshot()
+                    except Exception:
+                        payload = None
+                    finally:
+                        self._snap_refreshing = False
+                    if payload is not None:
+                        self._snap_cache = (time.time(), payload)
+
+                threading.Thread(target=_refresh, daemon=True).start()
+            out = dict(cache[1]); out["ts"] = now; return out
+        payload = self._build_snapshot()
+        self._snap_cache = (time.time(), payload)
+        out = dict(payload); out["ts"] = now; return out
+
+    def _build_snapshot(self) -> dict:
         with self.lock:
             prices = {s: {k: v for k, v in p.items() if k != "bars"} for s, p in self.prices.items()}
             positions = []
@@ -2333,6 +2373,16 @@ class Engine:
         return fresh
 
     def risk_panel(self) -> dict:
+        """风险面板 10s 缓存（页面 15s 节流拉取，缓存命中免重复组装；as_of 允许 ≤10s 旧）。"""
+        now = time.time()
+        cache = getattr(self, "_risk_cache", None)
+        if cache and now - cache[0] < 10:
+            return cache[1]
+        payload = self._build_risk_panel()
+        self._risk_cache = (now, payload)
+        return payload
+
+    def _build_risk_panel(self) -> dict:
         """账户风险面板（子项 4，只读不下单）：策略模拟仓 + 手动账户的持仓/保证金/强平(止损)距离/资金费预估。
 
         数据来源与刷新：策略仓为内存状态（随预测周期 CYCLE_SEC 刷新）、手动账户读

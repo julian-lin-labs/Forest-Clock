@@ -40,3 +40,29 @@ JS 图表色（canvas 无法读 CSS 变量）同样由 tokens 注入：`KCOL` �
 全部既有功能与诚实标注保留；前端回归冒烟扩展为真实执行
 `renderWhaleList`（普通/编辑态）、`renderTop`、`renderCards`、
 `renderAlerts`、`renderRisk`（`tests/test_frontend_regression.py`）。
+
+## 第一验收修复（2026-12-12，julian 实机打回四条）
+
+技能状态：**ui-ux-pro-max 已安装**（`~/.hermes/skills/ui-ux-pro-max`，源
+nextlevelbuilder/ui-ux-pro-max-skill v2.15.0 的预置技能包）并实际用于本轮。
+采用其优先级规则：P1 无障碍（对比度/aria/focus）、P2 触控 44px、
+P3 性能（缓存降请求成本、轮询防重入）、P4 SVG 图标禁 emoji、
+P6 语义 tokens 禁散落 hex、P9 底部导航 ≤5、P10 图表不只靠颜色。
+如实说明两点回退：`--design-system` 搜索返回的通用深色 palette 与
+定版 Logo 品牌（浅色纸面+深绿，julian 定版）冲突，未采纳，保留品牌 tokens；
+icons 域两次搜索（"bottom navigation icons"/"navigation bar"）均 0 命中，
+按 P4 通用规范手绘统一描边集（24 网格、1.8 stroke、currentColor）。
+
+逐条修复：
+
+1. **巨鲸 1-5 不显示**：数据层无误（`/api/state` 五只齐全、快照 ok），
+   根因是 `/api/state` 冷组装 4.3s 拖住首屏渲染。修：`_px` 改走内存行情、
+   快照 5s 缓存 + stale-while-revalidate、启动预热、进仓位页走
+   `/api/whale` 快接口先行渲染、poll 防重入。另把「巨鲸5」更名为「巨鲸5号」统一编号。
+2. **加载慢**：同根。修复后 `/api/state` 冷 1.96s（重启后首击，后台预热后
+   常态 <5ms）、`/api/risk` 冷 1.39s → 热 <1ms（10s 缓存）。
+3. **UI 没变绿**：品牌色此前只落在选中 pill。现页眉整条深绿渐变
+   （`--hdr-bg→--hdr-grad`、文字 `--hdr-fg`、底边框 `--brand-soft`）、
+   页面顶部 brand-soft 渐变、卡片标题 brand 色、移动底栏选中态与顶边品牌色。
+4. **小图标**：底部导航改统一描边 SVG（行情折线/仓位钱包/告警铃铛/新闻文档，
+   `svgIcon()` + `NAVICONS`），去掉导航、卡片标题、账户分段里的装饰 emoji。

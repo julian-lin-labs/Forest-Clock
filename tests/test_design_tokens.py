@@ -50,6 +50,20 @@ def test_brand_contrast_min_45():
         assert _contrast(lt[fg_key], lt["bg"]) >= 4.5, fg_key
     # 选中态：card 色文字压在 brand 深绿上
     assert _contrast(lt["card"], lt["brand"]) >= 4.5
+    # 第一验收修复：页眉深绿底上的文字（浅/深两方案）
+    for scheme in ("light", "dark"):
+        t = ph.DESIGN_TOKENS[scheme]
+        assert _contrast(t["hdr-fg"], t["hdr-bg"]) >= 4.5, scheme
+        assert _contrast(t["hdr-fg"], t["hdr-grad"]) >= 4.5, scheme
+        assert _contrast(t["fg"], t["brand-soft"]) >= 4.5, scheme
+
+
+def test_svg_nav_icons_no_emoji():
+    page = ph.PAGE
+    assert "createElementNS" in page and "NAVICONS" in page and "svgIcon" in page
+    for emoji in ("📈", "💼", "🚨", "📰", "⚙️"):
+        assert emoji not in page, emoji
+    assert "--hdr-bg:#195432" in page  # 页眉深绿品牌已上墙（tokens 生成）
 
 
 def test_header_logo_and_favicon():
