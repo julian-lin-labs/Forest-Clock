@@ -2625,6 +2625,17 @@ MANIFEST = json.dumps({"name": "森林时钟 模拟盘", "short_name": "Forest C
 ICONS: dict = {}
 
 
+def _logo_bytes() -> bytes:
+    """定版 Logo（阶段 7 子项 1）：assets/logo.png 进程内缓存一次。favicon/触摸图标同源于此。"""
+    global _LOGO_BYTES
+    if _LOGO_BYTES is None:
+        _LOGO_BYTES = (Path(__file__).resolve().parents[2] / "assets" / "logo.png").read_bytes()
+    return _LOGO_BYTES
+
+
+_LOGO_BYTES: bytes | None = None
+
+
 class Handler(BaseHTTPRequestHandler):
     engine: Engine
     access: Access
@@ -2671,11 +2682,11 @@ class Handler(BaseHTTPRequestHandler):
     def _static(self, path: str) -> bool:
         if path == "/manifest.webmanifest":
             self._send(200, MANIFEST, "application/manifest+json; charset=utf-8", cache="public, max-age=3600")
-        elif path in ("/apple-touch-icon.png", "/icon-192.png"):
-            n = 180 if path.startswith("/apple") else 192
-            self._send(200, ICONS.setdefault(n, make_icon(n)), "image/png", cache="public, max-age=86400")
-        elif path == "/favicon.ico":
-            self._send(204, b"", "image/x-icon", cache="public, max-age=86400")
+        elif path in ("/logo.png", "/favicon.ico", "/apple-touch-icon.png", "/icon-192.png"):
+            try:
+                self._send(200, _logo_bytes(), "image/png", cache="public, max-age=86400")
+            except OSError:
+                self._send(404, b"{}", "application/json")
         else:
             return False
         return True
@@ -3011,7 +3022,7 @@ def selftest() -> int:
         R.check(f"Tailscale 下 GET {path}", st == 200 and ctype in h.get("content-type", ""), f"{st} {h.get('content-type', '')}")
     st, h, b = _http(port, "GET", "/apple-touch-icon.png", tsh)
     R.check("图标是合法 PNG", b[:8] == b"\x89PNG\r\n\x1a\n", f"{len(b)} 字节")
-    R.check("favicon.ico 返回 204", _http(port, "GET", "/favicon.ico", tsh)[0] == 204)
+    R.check("favicon.ico 返回定版 Logo PNG", _http(port, "GET", "/favicon.ico", tsh)[0] == 200 and _http(port, "GET", "/favicon.ico", tsh)[2][:8] == b"\x89PNG\r\n\x1a\n")
     st, h, b = _http(port, "HEAD", "/", tsh)
     R.check("HEAD 请求无响应体", st == 200 and b == b"", str(st))
     st, h, b = _http(port, "GET", "/", tsh)

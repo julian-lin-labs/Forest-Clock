@@ -1,71 +1,115 @@
-"""看板前端页面（阶段 1 拆分 1.4a：从 dashboard_server.py 的 PAGE 原样抽取，内容不变）。"""
+"""看板前端页面（阶段 1 拆分 1.4a：从 dashboard_server.py 的 PAGE 原样抽取，内容不变）。
+
+设计 tokens 单一真身（阶段 7 子项 1）：配色/字体/间距/圆角全部在本模块
+DESIGN_TOKENS 定义，构建 PAGE 时生成 :root CSS 变量并替换 JS 图表色占位符，
+页面其余部分只引用 var(--token) / 占位符，禁止散落硬编码颜色（回归测试守护）。
+品牌色采样自定版 Logo（assets/logo.png）：深绿 #195432、浅绿 #d1e4d4、
+纸面 #f1f1ef；规范见 docs/design.md。
+"""
 from __future__ import annotations
 
+DESIGN_TOKENS = {
+    "light": {"bg": "#f1f1ef", "card": "#fcfdfc", "fg": "#1d2b24", "mu": "#4d5a52", "bd": "#d9ded9",
+              "up": "#0e7a3d", "dn": "#c2253d", "ac": "#195432", "tag": "#e3efe5",
+              "brand": "#195432", "brand-mid": "#67957a", "brand-soft": "#d1e4d4", "brand-paper": "#f1f1ef",
+              "warn-bg": "#fdf3d7", "warn-fg": "#6b5200", "warn-bd": "#e6cf8a",
+              "sh": "0 1px 2px rgba(16,24,40,.06)"},
+    "dark": {"bg": "#0d1512", "card": "#16211b", "fg": "#e6ece7", "mu": "#9db3a4", "bd": "#26352c",
+             "up": "#2bc48f", "dn": "#f0586e", "ac": "#8fd8ae", "tag": "#1e2d24",
+             "brand": "#8fd8ae", "brand-mid": "#67957a", "brand-soft": "#234534", "brand-paper": "#f1f1ef",
+             "warn-bg": "#2a2410", "warn-fg": "#e8cf7a", "warn-bd": "#4a3f17", "sh": "none"},
+    "space": {"sp1": "4px", "sp2": "8px", "sp3": "12px", "sp4": "14px", "sp5": "20px"},
+    "radius": {"r-xs": "4px", "r-sm": "8px", "r-md": "12px", "r-lg": "14px", "r-pill": "999px"},
+    "font": {"font-ui": '-apple-system,"Segoe UI","PingFang SC","Noto Sans CJK SC",sans-serif',
+             "fs-xs": "12px", "fs-sm": "12.5px", "fs-base": "14px", "fs-lg": "16px",
+             "fs-xl": "26px", "fs-price": "40px"},
+    "js": {"up": "#0a8f6a", "dn": "#d6334a", "acc": "#2962ff", "btc": "#f7931a", "eth": "#627eea",
+           "palette": ["#7c4dff", "#00acc1", "#fb8c00", "#43a047", "#8e24aa", "#3949ab", "#00897b", "#c0ca33"]},
+}
 
-PAGE = r"""<!doctype html>
+
+def _tokens_css() -> str:
+    def _vars(d: dict) -> str:
+        return "".join(f"--{k}:{v};" for k, v in d.items())
+
+    extra = {**DESIGN_TOKENS["space"], **DESIGN_TOKENS["radius"], **DESIGN_TOKENS["font"]}
+    return (f":root{{{_vars({**DESIGN_TOKENS['light'], **extra})}}}\n"
+            f"@media(prefers-color-scheme:dark){{:root{{{_vars({**DESIGN_TOKENS['dark'], **extra})}}}}}")
+
+
+def _build_page() -> str:
+    page = _PAGE_TEMPLATE.replace("__TOKENS_CSS__", _tokens_css())
+    page = page.replace("__THEME_COLOR__", DESIGN_TOKENS["light"]["brand"])
+    js = DESIGN_TOKENS["js"]
+    for k in ("up", "dn", "acc", "btc", "eth"):
+        page = page.replace(f"__JS_{k.upper()}__", js[k])
+    page = page.replace("__JS_PALETTE__", "[" + ",".join(repr(c) for c in js["palette"]) + "]")
+    return page
+
+
+_PAGE_TEMPLATE = r"""<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>森林时钟 模拟盘</title>
-<meta name="theme-color" content="#0b0e13"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Forest Clock">
-<meta name="apple-mobile-web-app-status-bar-style" content="default"><link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/apple-touch-icon.png">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230f172a'/%3E%3Cpath d='M8 22V16M16 22V10M24 22V6' stroke='%232bc48f' stroke-width='4' stroke-linecap='round'/%3E%3C/svg%3E">
+<meta name="theme-color" content="__THEME_COLOR__"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Forest Clock">
+<meta name="apple-mobile-web-app-status-bar-style" content="default"><link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/logo.png">
+<link rel="icon" type="image/png" href="/logo.png">
 <style>
-:root{--bg:#f6f8fb;--card:#fff;--fg:#0f1419;--mu:#667085;--bd:#e4e8ee;--up:#0a8f6a;--dn:#d6334a;--ac:#2962ff;--tag:#eef2f7;--sh:0 1px 2px rgba(16,24,40,.06)}
-@media(prefers-color-scheme:dark){:root{--bg:#0b0e13;--card:#131820;--fg:#e6e8eb;--mu:#8b95a3;--bd:#242b36;--up:#2bc48f;--dn:#f0586e;--ac:#5b8cff;--tag:#1c2330;--sh:none}}
+__TOKENS_CSS__
 *{box-sizing:border-box}html{-webkit-text-size-adjust:100%}
-body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 -apple-system,"Segoe UI","PingFang SC","Noto Sans CJK SC",sans-serif;padding-bottom:70px}
+body{margin:0;background:var(--bg);color:var(--fg);font:var(--fs-base)/1.5 var(--font-ui);padding-bottom:70px}
+.price,.stats b,td,.kv{font-variant-numeric:tabular-nums}
 .up{color:var(--up)}.dn{color:var(--dn)}.mu{color:var(--mu)}b{font-weight:600}
 .hdr{position:sticky;top:0;z-index:5;background:var(--card);border-bottom:1px solid var(--bd);padding:8px 14px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
-.brand{font-weight:700;font-size:16px}.nav{display:flex;gap:4px}.nav a{padding:6px 12px;border-radius:8px;color:var(--mu);text-decoration:none;font-weight:600}.nav a.on{background:var(--tag);color:var(--fg)}
+.brand{display:inline-flex;align-items:center;gap:var(--sp2);font-weight:700;font-size:var(--fs-lg);color:var(--brand)}.logo{width:34px;height:34px;border-radius:var(--r-sm);object-fit:cover;background:var(--brand-paper)}.nav{display:flex;gap:4px}.nav a{padding:6px 12px;border-radius:var(--r-sm);color:var(--mu);text-decoration:none;font-weight:600}.nav a.on{background:var(--brand-soft);color:var(--brand)}
 .chips{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap}
-.chip{font-size:12px;padding:2px 9px;border-radius:12px;background:var(--tag);color:var(--mu);white-space:nowrap}.chip.ok{color:var(--up)}.chip.bad{color:var(--dn)}
-.wrap{max-width:1180px;margin:0 auto;padding:14px}
-.card{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:14px;margin-bottom:14px;box-shadow:var(--sh)}
+.chip{font-size:var(--fs-xs);padding:2px 9px;border-radius:var(--r-pill);background:var(--tag);color:var(--mu);white-space:nowrap}.chip.ok{color:var(--up)}.chip.bad{color:var(--dn)}
+.wrap{max-width:1180px;margin:0 auto;padding:var(--sp4)}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:var(--r-lg);padding:var(--sp4);margin-bottom:var(--sp4);box-shadow:var(--sh)}
 .card h2{font-size:15px;margin:0 0 10px;display:flex;align-items:center;gap:8px}
-.seg{display:inline-flex;gap:6px;flex-wrap:wrap}.seg button{border:1px solid var(--bd);background:var(--card);color:var(--fg);border-radius:16px;padding:5px 13px;cursor:pointer;font-size:13px}.seg button.on{background:var(--fg);color:var(--bg);border-color:var(--fg)}
-.price{font-size:40px;font-weight:700;letter-spacing:-.5px;line-height:1.1}.sub{font-size:12.5px;color:var(--mu)}
+.seg{display:inline-flex;gap:6px;flex-wrap:wrap}.seg button{border:1px solid var(--bd);background:var(--card);color:var(--fg);border-radius:var(--r-pill);padding:5px 13px;cursor:pointer;font-size:13px}.seg button.on{background:var(--brand);color:var(--card);border-color:var(--brand)}
+.price{font-size:var(--fs-price);font-weight:700;letter-spacing:-.5px;line-height:1.1}.sub{font-size:var(--fs-sm);color:var(--mu)}
 .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 0}.sp{flex:1}
 canvas{width:100%;height:380px;display:block;touch-action:pan-y}
 .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(92px,1fr));gap:2px;margin-top:6px}.stats div{padding:7px 4px;text-align:center}.stats b{display:block}
-.two{display:grid;grid-template-columns:1fr 1fr;gap:14px}.three{display:grid;grid-template-columns:1.2fr 1fr;gap:14px}
-.pc .bd{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}.pc .big{font-size:26px;font-weight:800}.pc .lab{font-size:13px;color:var(--mu)}
-.bar{height:8px;background:var(--tag);border-radius:4px;position:relative;margin:8px 0}.bar i{position:absolute;top:0;bottom:0;border-radius:4px}.bar u{position:absolute;left:50%;top:-3px;bottom:-3px;border-left:1px dashed var(--mu)}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:var(--sp4)}.three{display:grid;grid-template-columns:1.2fr 1fr;gap:var(--sp4)}
+.pc .bd{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}.pc .big{font-size:var(--fs-xl);font-weight:800}.pc .lab{font-size:13px;color:var(--mu)}
+.bar{height:8px;background:var(--tag);border-radius:var(--r-xs);position:relative;margin:8px 0}.bar i{position:absolute;top:0;bottom:0;border-radius:var(--r-xs)}.bar u{position:absolute;left:50%;top:-3px;bottom:-3px;border-left:1px dashed var(--mu)}
 .kv{display:grid;grid-template-columns:auto 1fr;gap:3px 12px;font-size:13px}.kv span:nth-child(odd){color:var(--mu)}
-.pos{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}.p{border:1px solid var(--bd);border-radius:12px;padding:12px}
+.pos{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}.p{border:1px solid var(--bd);border-radius:var(--r-md);padding:12px}
 .p h3{margin:0 0 6px;font-size:14px;display:flex;justify-content:space-between;align-items:center}
-.t{font-size:11px;padding:0 7px;border-radius:9px;background:var(--tag);margin-right:4px;white-space:nowrap}
+.t{font-size:11px;padding:0 7px;border-radius:var(--r-sm);background:var(--tag);margin-right:4px;white-space:nowrap}
 .news .it{padding:9px 0;border-top:1px solid var(--bd)}.news .it:first-child{border-top:0}.news a{color:var(--fg);text-decoration:none;font-weight:600}.news a:hover{text-decoration:underline}
 table{width:100%;border-collapse:collapse;font-size:12.5px}th,td{padding:5px 6px;text-align:right;border-top:1px solid var(--bd);white-space:nowrap}th:first-child,td:first-child{text-align:left}th{color:var(--mu);font-weight:600}
 .scroll{overflow-x:auto}
-.warn{background:#fff7e0;color:#7a5b00;border:1px solid #f1d98a;padding:7px 11px;border-radius:10px;margin:8px 0;font-size:13px}
-@media(prefers-color-scheme:dark){.warn{background:#2a2410;color:#e8cf7a;border-color:#4a3f17}}
-select,.btn{border:1px solid var(--bd);background:var(--card);color:var(--fg);border-radius:8px;padding:5px 9px;font:inherit}.btn{cursor:pointer;text-decoration:none;display:inline-block}
+.warn{background:var(--warn-bg);color:var(--warn-fg);border:1px solid var(--warn-bd);padding:7px 11px;border-radius:var(--r-md);margin:8px 0;font-size:13px}
+select,.btn{border:1px solid var(--bd);background:var(--card);color:var(--fg);border-radius:var(--r-sm);padding:5px 9px;font:inherit}.btn{cursor:pointer;text-decoration:none;display:inline-block}
 .ait{padding:8px 0;border-top:1px solid var(--bd);font-size:13px;line-height:1.5}.abtn{min-height:44px;padding:8px 16px;margin:6px 6px 0 0}.bigbtn{min-height:44px;padding:10px 18px}
 button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--ac);outline-offset:2px}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
-.sg{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}.sc{border:1px solid var(--bd);border-radius:12px;padding:10px;cursor:pointer;background:var(--card)}.sc.on{border-color:var(--ac);box-shadow:0 0 0 1px var(--ac)}
+.sg{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}.sc{border:1px solid var(--bd);border-radius:var(--r-md);padding:10px;cursor:pointer;background:var(--card)}.sc.on{border-color:var(--ac);box-shadow:0 0 0 1px var(--ac)}
 .sc b{font-size:15px}.sc svg{width:100%;height:34px;display:block;margin-top:4px}
 .bnav{display:none}
-.inp{border:1px solid var(--bd);background:var(--card);color:var(--fg);border-radius:8px;padding:6px 9px;font:inherit;min-width:0}
-#tSym,#tSide{border:1px solid var(--bd);background:var(--card);color:var(--fg);border-radius:8px;padding:6px 9px;font:inherit}
+.inp{border:1px solid var(--bd);background:var(--card);color:var(--fg);border-radius:var(--r-sm);padding:6px 9px;font:inherit;min-width:0}
+#tSym,#tSide{border:1px solid var(--bd);background:var(--card);color:var(--fg);border-radius:var(--r-sm);padding:6px 9px;font:inherit}
 #tQty{flex:1 1 90px;min-width:80px}
 #eqcv{width:100%;display:block}
 @media(max-width:820px){
  .pos .kv{grid-template-columns:auto 1fr}.p{padding:10px}
- .card{padding:12px}}
+ .card{padding:var(--sp3)}}
 table td,table th{padding:6px 7px}
 .sres{margin:8px 0}.sres .r{display:flex;gap:8px;align-items:baseline;padding:5px 0;border-top:1px solid var(--bd);font-size:13px}
 .sres .r:first-child{border-top:0}.sres .r b{min-width:56px}.sres .r .sp{flex:1}
 .view{display:none}.view.on{display:block}
 @media(max-width:820px){.two,.three{grid-template-columns:1fr}.price{font-size:32px}canvas{height:300px}.nav{display:none}.wrap{padding:10px}.hdr{padding:8px 10px}
  .bnav{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:6;background:var(--card);border-top:1px solid var(--bd);padding-bottom:env(safe-area-inset-bottom)}
- .bnav a{flex:1;text-align:center;padding:10px 0 8px;color:var(--mu);text-decoration:none;font-size:12px;font-weight:600}.bnav a.on{color:var(--ac)}.bnav a i{display:block;font-style:normal;font-size:18px;line-height:1.1}}
+ .bnav a{flex:1;text-align:center;padding:10px 0 8px;color:var(--mu);text-decoration:none;font-size:12px;font-weight:600}.bnav a.on{color:var(--ac)}.bnav a{min-height:44px}.seg button,.btn,select,.inp{min-height:44px}.bnav a i{display:block;font-style:normal;font-size:18px;line-height:1.1}}
 </style>
 <script>
 (async function() {
   const panel = document.createElement('div');
   panel.id = 'health-panel';
-  panel.style = 'position:fixed;right:8px;bottom:8px;max-width:300px;max-height:60vh;overflow:auto;background:var(--card);border:1px solid var(--bd);border-radius:8px;padding:8px;font-size:12px;z-index:100;box-shadow:var(--sh);display:none';
+  panel.style = 'position:fixed;right:8px;bottom:8px;max-width:300px;max-height:60vh;overflow:auto;background:var(--card);border:1px solid var(--bd);border-radius:var(--r-sm);padding:8px;font-size:12px;z-index:100;box-shadow:var(--sh);display:none';
   panel.innerHTML = '<b>源健康</b> <button onclick="document.getElementById(&quot;health-panel&quot;).style.display=&quot;none&quot;" style="float:right;font-size:10px;padding:0 4px">×</button><pre id="health-json" style="margin:4px 0;white-space:pre-wrap;font-size:11px"></pre>';
   document.body.appendChild(panel);
   // 显示/隐藏切换按钮加在 header
@@ -92,8 +136,8 @@ table td,table th{padding:6px 7px}
 </script>
 </head><body>
 <div id="health-panel-anchor"></div>
-<div class="hdr"><span class="brand">Forest Clock · 森林时钟</span>
- <div class="nav" id="nav"></div>
+<div class="hdr"><span class="brand"><img class="logo" src="/logo.png" alt="Forest Clock 森林时钟 Logo" width="34" height="34">Forest Clock · 森林时钟</span>
+ <div class="nav" id="nav" role="navigation" aria-label="主导航"></div>
  <div class="chips"><button class="btn" id="refresh" title="手动拉取最新行情/巨鲸/链上数据">⟳ 刷新</button><span class="chip" id="cPhase">启动中</span><span class="chip" id="cTg"></span><span class="chip" id="cAcc" style="cursor:pointer" title="点击测试连接">连接…</span></div></div>
 <div class="wrap">
 <div class="warn" id="warn" style="display:none"></div>
@@ -202,7 +246,7 @@ table td,table th{padding:6px 7px}
  <div class="card"><h2>账户风险（只读）</h2><div id="arisk" class="sub">加载中…</div></div>
 </div>
 </div>
-<div class="bnav" id="bnav"></div>
+<div class="bnav" id="bnav" role="navigation" aria-label="移动端主导航"></div>
 
 <script nonce="__NONCE__">
 const $=s=>document.querySelector(s);
@@ -279,8 +323,8 @@ const sc=new Chart($('#cv2'),{mode:'index',sym:'NVDA',range:'1d',url:(c,t)=>`/ap
 const VIEWS=[['market','行情','📈'],['pos','仓位','💼'],['alerts','告警','🚨'],['news','新闻','📰']];
 function nav(){const cur=(location.hash||'#market').slice(1);const v=['market','pos','alerts','news'].includes(cur)?cur:'market';
  ['market','pos','alerts','news'].forEach(x=>$('#v-'+x).classList.toggle('on',x===v));
- $('#nav').replaceChildren(...VIEWS.map(x=>h('a',{href:'#'+x[0],class:x[0]===v?'on':''},x[1])));
- $('#bnav').replaceChildren(...VIEWS.map(x=>h('a',{href:'#'+x[0],class:x[0]===v?'on':''},h('i',{},x[2]),x[1])));
+ $('#nav').replaceChildren(...VIEWS.map(x=>h('a',{href:'#'+x[0],class:x[0]===v?'on':'',...(x[0]===v?{'aria-current':'page'}:{})},x[1])));
+ $('#bnav').replaceChildren(...VIEWS.map(x=>h('a',{href:'#'+x[0],class:x[0]===v?'on':'',...(x[0]===v?{'aria-current':'page'}:{})},h('i',{},x[2]),x[1])));
  if(v==='market'){setTimeout(()=>{mc.draw();if(S.mtop==='stock')sc.draw()},0)}
  if(v==='alerts')renderAlerts(true)}
 window.addEventListener('hashchange',nav);
@@ -648,8 +692,8 @@ function line(cv,series,opt={}){const ctx=cv.getContext('2d'),dpr=window.deviceP
  if(opt.ref!=null){const y=Y(opt.ref);ctx.setLineDash([4,3]);ctx.beginPath();ctx.moveTo(pl,y);ctx.lineTo(W-6,y);ctx.stroke();ctx.setLineDash([])}
  for(const s of series){ctx.strokeStyle=s.color;ctx.lineWidth=1.6;ctx.beginPath();s.pts.forEach((p,i)=>i?ctx.lineTo(X(p[0]),Y(p[1])):ctx.moveTo(X(p[0]),Y(p[1])));ctx.stroke()}
  if(opt.time){ctx.fillStyle=MU;ctx.fillText(tm(x0,true),pl,H-4);const s=tm(x1,true);ctx.fillText(s,W-6-ctx.measureText(s).width,H-4)}}
-const KCOL={BTC_short:'#f7931a',ETH_short:'#627eea',BTC_long:'#d6334a',ETH_long:'#0a8f6a'};
-const KCOLP=['#7c4dff','#00acc1','#fb8c00','#43a047','#8e24aa','#3949ab','#00897b','#c0ca33'];
+const KCOL={BTC_short:'__JS_BTC__',ETH_short:'__JS_ETH__',BTC_long:'__JS_DN__',ETH_long:'__JS_UP__'};
+const KCOLP=__JS_PALETTE__;
 const kcol=(k,i)=>KCOL[k]||KCOLP[((i||0)%KCOLP.length+KCOLP.length)%KCOLP.length];
 async function loadHist(reset){if(reset){S.hist.off=0}
  const sel=$('#hk');if(!sel.options.length){sel.replaceChildren(h('option',{value:'all'},'全部仓位'),...Object.entries(KEYN).map(([k,v])=>h('option',{value:k},v)));sel.onchange=()=>loadHist(true);$('#hs').onchange=()=>loadHist(true);$('#hh').onchange=()=>loadHist(true)}
@@ -659,7 +703,7 @@ async function loadHist(reset){if(reset){S.hist.off=0}
   $('#hwf').textContent='历史滚动回测（样本外，启动时用历史数据重算）：'+Object.entries(KEYN).map(([key,name])=>{const w=s.wf[key].stats;return name+' '+(w.n?fmt(w.hit*100,1)+'%（n='+w.n+'）':'—')}).join('；')+'。命中率接近 50% 说明目前没有可靠优势。';
   const ck=k==='all'?'BTC_short':k;$('#hck').textContent='（'+KEYN[ck]+'）';const cal=s.calibration.filter(c=>c.k===ck);
   $('#hcal').replaceChildren(h('tr',{},...['预测上涨概率区间','样本数','实际上涨比例','偏差'].map(x=>h('th',{},x))),...cal.map(c=>{const mid=(c.b+.5)/10;return h('tr',{},h('td',{},c.b*10+'%–'+(c.b*10+10)+'%'),h('td',{},c.n),h('td',{},fmt(c.up*100,1)+'%'),h('td',{class:cls(c.up-mid)},sg((c.up-mid)*100,1)+'%'))}));
-  const ser=await api('/api/hist/series?k='+ck);$('#hrk').textContent='（'+KEYN[ck]+'，虚线为 50%）';line($('#cvr'),[{color:'#2962ff',pts:ser.rolling.map(r=>[r.i,r.v])}],{pct:1,ref:.5,min:.4,max:.6});
+  const ser=await api('/api/hist/series?k='+ck);$('#hrk').textContent='（'+KEYN[ck]+'，虚线为 50%）';line($('#cvr'),[{color:'__JS_ACC__',pts:ser.rolling.map(r=>[r.i,r.v])}],{pct:1,ref:.5,min:.4,max:.6});
   const eqs=await Promise.all(Object.keys(KEYN).map(async key=>({key,s:(await api('/api/hist/series?k='+key)).equity})));
   line($('#cve'),eqs.map((e,i)=>({color:kcol(e.key,i),pts:e.s.map(r=>[r.ts,r.equity])})),{time:1,ref:S.state?S.state.config.capital:10000});$('#hleg').replaceChildren(...Object.entries(KEYN).map(([key,n],i)=>h('span',{style:'margin-right:10px;color:'+kcol(key,i)},'● '+n)));
   const rows=await api(`/api/hist/preds?k=${k}&status=${$('#hs').value}&hit=${$('#hh').value}&limit=40&offset=${S.hist.off}`);
@@ -727,3 +771,6 @@ setInterval(poll,2000);setInterval(()=>mc.tail(),2000);setInterval(()=>(S.mtop!=
 setInterval(()=>S.hist&&loadHist(true),60000);window.addEventListener('resize',()=>{mc.draw();sc.draw();if(S.state&&S.state.myacct)renderAcct()});
 </script></body></html>
 """
+
+
+PAGE = _build_page()

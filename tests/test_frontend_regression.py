@@ -70,6 +70,8 @@ def test_comparison_operands_are_declared():
 
 def _extract_function(src: str, name: str) -> str:
     i = src.index(f"function {name}")
+    if src[max(0, i - 6):i] == "async ":
+        i -= 6  # async function：提取起点须含 async，否则 await 语法错误
     j = src.index("{", i)
     depth = 0
     for k in range(j, len(src)):
@@ -86,13 +88,22 @@ def _extract_function(src: str, name: str) -> str:
 def test_render_whale_list_smoke(tmp_path):
     """运行时冒烟：4 个地址（普通态 + 门槛编辑态）跑 renderWhaleList 不抛 ReferenceError。"""
     src = re.findall(r"<script[^>]*>(.*?)</script>", ds.PAGE, re.S)[1]
-    fn = _extract_function(src, "renderWhaleList")
+    fn = "\n".join(_extract_function(src, n) for n in ("renderWhaleList", "renderTop", "renderCards", "renderAlerts", "renderRisk"))
     harness = """
-const rowsBox={children:[],replaceChildren(...r){this.children=r}};
-const $=()=>rowsBox;
+const _boxes={};
+const $=s=>_boxes[s]||(_boxes[s]={children:[],textContent:'',className:'',style:{},classList:{toggle(){}},options:[],replaceChildren(...r){this.children=r}});
+const rowsBox=$('#wlist');
 const h=(t,a={},...c)=>({t,c});
 const fmt=(x,d=2)=>x==null?'—':Number(x).toFixed(d);
 const cls=v=>v>=0?'up':'dn';
+const sg=(v,d=2)=>(v>=0?'+':'')+fmt(v,d);
+const tm=()=>'t', sig=()=>true, warn=()=>{}, credChip=()=>({t:'span',c:[]}), dcol=()=>'up';
+const DIR={1:'看多',0:'观望',[-1]:'看空'}, HZN={short:'未来1小时',long:'未来15天'};
+const NAME={BTCUSDT:'BTC',ETHUSDT:'ETH'}, SHORT={BTCUSDT:'BTC',ETHUSDT:'ETH'}, KEYN={BTC_short:'BTC 短线',BTC_long:'BTC 长线',ETH_short:'ETH 短线',ETH_long:'ETH 长线'};
+const mc={sym:'BTCUSDT',load(){}};
+const postJSON=()=>Promise.resolve({});
+const _risk={stale:false,as_of:'x',note:'n',totals:{sim_notional:100,sim_upnl:1,manual_futures_margin:10,funding_est_8h_total:0.5},sim_positions:[{key:'BTC_short',side:1,notional:100,upnl:1,stop_distance_pct:2,funding_est_8h:0.1}],manual_positions:[],broker:{configured:false},sources:[{name:'s',detail:'d'}]};
+const api=p=>Promise.resolve(p.startsWith('/api/alerts')?{events:[{type:'fast_move',key:'BTCUSDT:1',ts:1700000000000,summary:'急涨',importance:'normal'}]}:p.startsWith('/api/risk')?_risk:p.startsWith('/api/health')?{phase:'运行中',last_cycle:1700000000,health:{cycle:{ok:true,status:'ok',err:''}}}:{addrs:[]});
 const watchWhaleCfg=()=>{}, watchWhaleRemove=()=>{}, renderWhaleAddr=()=>{};
 const S={whaleSel:null,whaleEdit:null,state:{whale:{addrs:[
  {address:'0x'+'1'*40,label:'巨鲸1号',move_threshold_usd:10000,notify_tg:true,notify_email:false,digest:true},
@@ -107,9 +118,23 @@ console.log('renderWhaleList OK rows='+rowsBox.children.length);
 S.whaleEdit=null; rowsBox.children=[]; renderWhaleList();
 if(rowsBox.children.length!==5)throw new Error('rows2='+rowsBox.children.length);
 console.log('renderWhaleList2 OK rows='+rowsBox.children.length);
+S.sym='BTCUSDT';
+S.state.config={symbols:['BTCUSDT','ETHUSDT'],shorts:{BTCUSDT:'BTC',ETHUSDT:'ETH'},cycle:300,capital:10000,cost_rt:0.001,strict:true};
+S.state.status={phase:'运行中',last_cycle:1700000000,errors:{}};
+S.state.telegram={enabled:true,err:''};
+const _pred={p:.6,p_cal:.5041,dir:1,sig:.01,mu:.01,q10:-.02,q90:.03,price0:50000,t:1700000000000,m:1700003600000,ts:1700000000000,calib_n:239,calib_hit:.4979,calib_verdict:'unproven',cred:{level:'med'},live:{n:5,hit:.6,neff:4},oos:{n:100,hit:.55,lo:.45,hi:.65,neff:80,bss:.02},members:[{name:'A',p:.6,w:.5}]};
+S.state.preds={BTC_short:_pred,BTC_long:{..._pred,calib_n:408,calib_hit:.3407}};
+renderTop(); renderCards();
+if(!$('#pcards').children.length)throw new Error('pcards empty');
+console.log('renderTop+renderCards OK');
+(async()=>{await renderAlerts(true);await renderRisk();
+ if(!$('#aalerts').children.length)throw new Error('aalerts empty');
+ if(!$('#riskbody').children.length)throw new Error('riskbody empty');
+ console.log('four views smoke OK');})().catch(e=>{console.error(e);process.exit(1)});
 """
     p = tmp_path / "whale_smoke.js"
     p.write_text(harness, encoding="utf-8")
     r = subprocess.run(["node", str(p)], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     assert "OK rows=5" in r.stdout
+    assert "four views smoke OK" in r.stdout
