@@ -41,6 +41,17 @@ JS 图表色（canvas 无法读 CSS 变量）同样由 tokens 注入：`KCOL` �
 `renderWhaleList`（普通/编辑态）、`renderTop`、`renderCards`、
 `renderAlerts`、`renderRisk`（`tests/test_frontend_regression.py`）。
 
+## 第一验收补（2026-12-12）：手机/Tailscale 慢、真移动适配、刷新按钮
+
+- 传输：`_send` 对文本/JSON 响应自动 gzip（客户端接受时）；`/api/state` 带 ETag，
+  前端 `api()` 缓存并条件请求（304 零正文）；轮询 2s→5s、图表 tail 仅页面可见时拉、
+  健康面板关闭时不拉 `/api/health`；Logo 出 192px Web 版（39KB，512 母版留仓）。
+- 移动端走**响应式真适配**而非分路由：同一 URL/同一 PWA 入口下，≤820px 单列、
+  底栏导航、控件 ≥44px、正文 15px、表格横滑、页眉 chips 整行防截断；
+  分路由会破坏已保存到桌面的入口并复制维护面，故不采。
+- 刷新按钮改图标组件 `.iconbtn`（内联描边 SVG + 按压旋转加载态 + aria-busy），
+  页眉与告警页两处同形。
+
 ## 第一验收修复（2026-12-12，julian 实机打回四条）
 
 技能状态：**ui-ux-pro-max 已安装**（`~/.hermes/skills/ui-ux-pro-max`，源

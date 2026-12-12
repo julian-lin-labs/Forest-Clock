@@ -23,6 +23,7 @@ import argparse
 import collections
 import csv
 import getpass
+import gzip
 import hashlib
 import io
 import json
@@ -2679,7 +2680,9 @@ def _logo_bytes() -> bytes:
     """定版 Logo（阶段 7 子项 1）：assets/logo.png 进程内缓存一次。favicon/触摸图标同源于此。"""
     global _LOGO_BYTES
     if _LOGO_BYTES is None:
-        _LOGO_BYTES = (Path(__file__).resolve().parents[2] / "assets" / "logo.png").read_bytes()
+        _base = Path(__file__).resolve().parents[2] / "assets"
+        _p = _base / "logo-192.png"  # Web 出图用 192px（39KB，原 512 定版 179KB 留仓作母版）
+        _LOGO_BYTES = (_p if _p.exists() else _base / "logo.png").read_bytes()
     return _LOGO_BYTES
 
 
@@ -2697,6 +2700,12 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def _send(self, code: int, body: bytes, ctype: str, extra: dict | None = None, cache: str = "no-store") -> None:
+        # 传输优化（阶段 7 验收补）：文本/JSON 响应在客户端接受时 gzip，Tailscale 链路体积大降；ETag/304 由各路由自理
+        if (body and len(body) > 4096 and self.command != "HEAD"
+                and ("text/" in ctype or "json" in ctype)
+                and "gzip" in (self.headers.get("Accept-Encoding") or "")):
+            body = gzip.compress(body, compresslevel=6)
+            extra = {**(extra or {}), "Content-Encoding": "gzip"}
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
@@ -2709,8 +2718,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(body)
 
-    def _json(self, code: int, obj) -> None:
-        self._send(code, json.dumps(clean(obj), ensure_ascii=False, allow_nan=False).encode(), "application/json; charset=utf-8")
+    def _json(self, code: int, obj, extra: dict | None = None) -> None:
+        self._send(code, json.dumps(clean(obj), ensure_ascii=False, allow_nan=False).encode(), "application/json; charset=utf-8", extra)
 
     def _auth(self, post: bool = False) -> dict | None:
         info, why = self.access.classify(self.headers, self.client_address[0])
@@ -2898,7 +2907,12 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/api/data_quality":
                 return self._json(200, eng.data_quality())
             if u.path == "/api/state":
-                return self._json(200, eng.snapshot())
+                payload = eng.snapshot()
+                _etag_src = {k: v for k, v in payload.items() if k != "ts"}
+                _etag = '"' + hashlib.sha256(json.dumps(clean(_etag_src), ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:32] + '"'
+                if (self.headers.get("If-None-Match") or "") == _etag:
+                    return self._send(304, b"", "application/json", {"ETag": _etag})
+                return self._json(200, payload, {"ETag": _etag})
             if u.path == "/api/whale":
                 eng = self.engine
                 addr = q.get("addr", "")

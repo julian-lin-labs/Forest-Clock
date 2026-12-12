@@ -85,7 +85,7 @@ canvas{width:100%;height:380px;display:block;touch-action:pan-y}
 table{width:100%;border-collapse:collapse;font-size:12.5px}th,td{padding:5px 6px;text-align:right;border-top:1px solid var(--bd);white-space:nowrap}th:first-child,td:first-child{text-align:left}th{color:var(--mu);font-weight:600}
 .scroll{overflow-x:auto}
 .warn{background:var(--warn-bg);color:var(--warn-fg);border:1px solid var(--warn-bd);padding:7px 11px;border-radius:var(--r-md);margin:8px 0;font-size:13px}
-select,.btn{border:1px solid var(--bd);background:var(--card);color:var(--fg);border-radius:var(--r-sm);padding:5px 9px;font:inherit}.btn{cursor:pointer;text-decoration:none;display:inline-block}
+select,.btn{border:1px solid var(--bd);background:var(--card);color:var(--fg);border-radius:var(--r-sm);padding:5px 9px;font:inherit}.btn{cursor:pointer;text-decoration:none;display:inline-block}.iconbtn{display:inline-flex;align-items:center;gap:6px}.iconbtn svg{flex:none}.iconbtn.spinning svg{animation:fcspin .8s linear infinite}.iconbtn:disabled{opacity:.65}@keyframes fcspin{to{transform:rotate(360deg)}}
 .ait{padding:8px 0;border-top:1px solid var(--bd);font-size:13px;line-height:1.5}.abtn{min-height:44px;padding:8px 16px;margin:6px 6px 0 0}.bigbtn{min-height:44px;padding:10px 18px}
 button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--ac);outline-offset:2px}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
@@ -103,7 +103,7 @@ table td,table th{padding:6px 7px}
 .sres{margin:8px 0}.sres .r{display:flex;gap:8px;align-items:baseline;padding:5px 0;border-top:1px solid var(--bd);font-size:13px}
 .sres .r:first-child{border-top:0}.sres .r b{min-width:56px}.sres .r .sp{flex:1}
 .view{display:none}.view.on{display:block}
-@media(max-width:820px){.two,.three{grid-template-columns:1fr}.price{font-size:32px}canvas{height:300px}.nav{display:none}.wrap{padding:10px}.hdr{padding:8px 10px}
+@media(max-width:820px){.two,.three{grid-template-columns:1fr}.price{font-size:32px}canvas{height:300px}.nav{display:none}.wrap{padding:10px}.hdr{padding:8px 10px;gap:8px}.chips{margin-left:0;width:100%}body{font-size:15px}table{display:block;overflow-x:auto}
  .bnav{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:6;background:var(--card);border-top:2px solid var(--brand-soft);padding-bottom:env(safe-area-inset-bottom)}
  .bnav a{flex:1;text-align:center;padding:10px 0 8px;color:var(--mu);text-decoration:none;font-size:12px;font-weight:600}.bnav a.on{color:var(--ac)}.bnav a{min-height:44px}.seg button,.btn,select,.inp{min-height:44px}.bnav a svg{display:block;margin:0 auto 2px}}
 </style>
@@ -118,10 +118,11 @@ table td,table th{padding:6px 7px}
   const toggle = document.createElement('button');
   toggle.textContent = '健康';
   toggle.style = 'margin-left:8px;padding:2px 8px;font-size:11px';
-  toggle.onclick = () => { panel.style.display = panel.style.display === 'none' ? 'block' : 'none'; };
+  toggle.onclick = () => { panel.style.display = panel.style.display === 'none' ? 'block' : 'none'; if(panel.style.display==='block')refresh(); };
   const nav = document.querySelector('.nav');
   if (nav) nav.appendChild(toggle);
   async function refresh() {
+    if(panel.style.display==='none')return;  // 面板关闭时不拉 /api/health（验收补：省无谓请求）
     try {
       const r = await fetch('/api/health');
       const d = await r.json();
@@ -140,7 +141,7 @@ table td,table th{padding:6px 7px}
 <div id="health-panel-anchor"></div>
 <div class="hdr"><span class="brand"><img class="logo" src="/logo.png" alt="Forest Clock 森林时钟 Logo" width="34" height="34">Forest Clock · 森林时钟</span>
  <div class="nav" id="nav" role="navigation" aria-label="主导航"></div>
- <div class="chips"><button class="btn" id="refresh" title="手动拉取最新行情/巨鲸/链上数据">⟳ 刷新</button><span class="chip" id="cPhase">启动中</span><span class="chip" id="cTg"></span><span class="chip" id="cAcc" style="cursor:pointer" title="点击测试连接">连接…</span></div></div>
+ <div class="chips"><button class="btn iconbtn" id="refresh" aria-label="刷新当前数据" title="手动拉取最新行情/巨鲸/链上数据"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>刷新</button><span class="chip" id="cPhase">启动中</span><span class="chip" id="cTg"></span><span class="chip" id="cAcc" style="cursor:pointer" title="点击测试连接">连接…</span></div></div>
 <div class="wrap">
 <div class="warn" id="warn" style="display:none"></div>
 
@@ -244,7 +245,7 @@ table td,table th{padding:6px 7px}
 <div class="view" id="v-alerts">
  <div class="card"><h2>健康状态</h2><div id="ahealth" class="sub">加载中…</div></div>
  <div class="card"><h2>告警列表</h2><div id="aalerts" class="sub">加载中…</div>
-  <div class="row" style="margin-bottom:0"><button class="btn bigbtn" id="arefresh" aria-label="刷新健康、告警与风险数据">⟳ 刷新</button><span class="sub" id="asum"></span></div></div>
+  <div class="row" style="margin-bottom:0"><button class="btn bigbtn iconbtn" id="arefresh" aria-label="刷新健康、告警与风险数据"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>刷新</button><span class="sub" id="asum"></span></div></div>
  <div class="card"><h2>账户风险（只读）</h2><div id="arisk" class="sub">加载中…</div></div>
 </div>
 </div>
@@ -258,7 +259,8 @@ const sg=(x,d=2)=>{if(x==null||!isFinite(x))return '—';const v=Math.round(x*10
 const pc=(x,d=2)=>x==null||!isFinite(x)?'—':(Math.abs(x)>=1000?sg(x/1000,2)+'K':sg(x,d))+'%';
 const cls=x=>x>=0?'up':'dn';
 const tm=(t,withDate)=>{const d=new Date(t),p=n=>String(n).padStart(2,'0');return (withDate?p(d.getMonth()+1)+'-'+p(d.getDate())+' ':'')+p(d.getHours())+':'+p(d.getMinutes())};
-const api=async u=>{const r=await fetch(u);const j=await r.json();if(!r.ok)throw new Error(j.error||r.status);return j};
+const _etagCache={};
+const api=async u=>{const h=_etagCache[u]&&_etagCache[u].etag?{'If-None-Match':_etagCache[u].etag}:{};const r=await fetch(u,{headers:h});if(r.status===304&&_etagCache[u])return _etagCache[u].json;const j=await r.json();if(!r.ok)throw new Error(j.error||r.status);const et=r.headers.get('ETag');if(et)_etagCache[u]={etag:et,json:j};return j};
 const S={state:null,sym:'BTCUSDT',hist:{k:'all',off:0},sig:{},mtop:'BTCUSDT',mon:'whale',posTab:'all',hist:false,acctAcct:'spot',acctSig:null,whaleExpanded:{},whaleRedraw:{},whaleSel:null,whaleEdit:null};
 const sig=(k,o)=>{const s=JSON.stringify(o);if(S.sig[k]===s)return false;S.sig[k]=s;return true};
 const NAME={BTCUSDT:'Bitcoin',ETHUSDT:'Ethereum'},SHORT={BTCUSDT:'BTC',ETHUSDT:'ETH'};
@@ -577,7 +579,7 @@ async function renderAlerts(force){const now=Date.now();if(!force&&S._alertsAt&&
    ...rk.manual_positions.filter(p=>p.account==='futures').map(p=>h('div',{},'手动合约 '+p.sym+'：保证金 '+fmt(p.margin,2)+' U · 强平距离 '+(p.liq_distance_pct==null?'—':fmt(p.liq_distance_pct,2)+'%'))),
    h('div',{},'券商模拟盘：'+(!rk.broker||!rk.broker.configured?'未配置':rk.broker.ok?('持仓 '+(rk.broker.positions||[]).length+' 笔'+(rk.broker.stale?' · 过期':'')):'同步失败')));
  }catch(e){box.replaceChildren(h('div',{class:'sub'},'告警数据加载失败：'+e.message))}}
-$('#arefresh').onclick=()=>renderAlerts(true);
+$('#arefresh').onclick=async()=>{const b=$('#arefresh');b.disabled=true;b.classList.add('spinning');try{await renderAlerts(true)}finally{b.disabled=false;b.classList.remove('spinning')}};
 function renderTrades(){const rows=S.trades||[],shown=S.trAll?rows:rows.slice(0,5);
  $('#trades').replaceChildren(h('tr',{},...['时间','仓位','方向','开仓','平仓','净盈亏','原因','持有'].map(x=>h('th',{},x))),...shown.map(t=>h('tr',{},h('td',{},tm(t.ts,true)),h('td',{},KEYN[t.k]),h('td',{},t.side>0?'多':'空'),h('td',{},fmt(t.entry)),h('td',{},fmt(t.exit)),h('td',{class:cls(t.pnl)},sg(t.pnl)+' U'),h('td',{},t.reason),h('td',{},fmt(t.held_h,1)+'h'))));
  $('#trsum').textContent=rows.length?('共 '+rows.length+' 笔'):'';
@@ -763,9 +765,9 @@ async function whoami(){try{const w=await api('/api/whoami');const c=$('#cAcc');
 async function ping(){const c=$('#cAcc'),t0=performance.now();try{const r=await fetch('/api/ping',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({t:Date.now()})}),j=await r.json();if(!r.ok)throw new Error(j.error||r.status);
  c.textContent=(j.mode==='tailscale'?'Tailscale':'本机')+' ✓ '+Math.round(performance.now()-t0)+'ms'}catch(e){c.textContent='测试失败：'+e.message;c.className='chip bad'}}
 $('#cAcc').addEventListener('click',ping);
-$('#refresh').onclick=async()=>{const b=$('#refresh');const old=b.textContent;b.disabled=true;b.textContent='刷新中…';
+$('#refresh').onclick=async()=>{const b=$('#refresh');b.disabled=true;b.classList.add('spinning');b.setAttribute('aria-busy','true');
  try{const j=await postJSON('/api/refresh',{});if(j.error){warn('刷新失败：'+j.error)}else{S.sig={};S.acctSig=null;await poll()}}
- catch(e){warn('刷新失败：'+e.message)}finally{b.disabled=false;b.textContent=old}};
+ catch(e){warn('刷新失败：'+e.message)}finally{b.disabled=false;b.classList.remove('spinning');b.removeAttribute('aria-busy')}};
 $('#histtoggle').onclick=()=>{S.hist=!S.hist;$('#histwrap').style.display=S.hist?'block':'none';
  $('#histtoggle').textContent=S.hist?'📜 隐藏预测历史与回测':'📜 显示预测历史与回测';
  if(S.hist)loadHist(true)};
@@ -774,7 +776,7 @@ ctlMarket();ctlStock();ctlTop();ctlMon();ctlPosTab();nav();
 $('#mkt-coin').style.display=(S.mtop==='stock')?'none':'block';
 $('#mkt-stock').style.display=(S.mtop==='stock')?'block':'none';
 mc.load();loadStats();poll();whoami();
-setInterval(poll,2000);setInterval(()=>mc.tail(),2000);setInterval(()=>(S.mtop!=='BTCUSDT'&&S.mtop!=='ETHUSDT')&&sc.tail(),20000);setInterval(()=>mc.load(),300000);setInterval(loadStats,300000);setInterval(()=>mc.loadMarks(),60000);
+setInterval(poll,5000);setInterval(()=>{if(!document.hidden)mc.tail()},5000);setInterval(()=>(S.mtop!=='BTCUSDT'&&S.mtop!=='ETHUSDT')&&sc.tail(),20000);setInterval(()=>mc.load(),300000);setInterval(loadStats,300000);setInterval(()=>mc.loadMarks(),60000);
 setInterval(()=>S.hist&&loadHist(true),60000);window.addEventListener('resize',()=>{mc.draw();sc.draw();if(S.state&&S.state.myacct)renderAcct()});
 </script></body></html>
 """
