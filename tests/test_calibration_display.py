@@ -76,11 +76,23 @@ def test_digest_calibrated_and_long_downgraded():
     long_line = [ln for ln in out.splitlines() if "参考信息（长线方向未证实）" in ln]
     assert long_line and "看多" not in long_line[0]
     assert "长线方向未证实" in out and "未来 15 天（参考信息）" in out
+    # 子项 4 诚实展示：短线 p=0.8 落 n=6 分箱 → 样本不足；长线 → 24h样本408·命中34%（未证实）
+    assert "样本不足(n=6)" in out
+    assert "24h样本408·命中34%" in out
+
+
+def test_calib_annotation_verdicts():
+    assert ds.calib_annotation(0.15, "short") == {"calib_n": 7, "calib_hit": 0.4286, "calib_verdict": "insufficient"}
+    a = ds.calib_annotation(0.45, "short")
+    assert a["calib_n"] == 268 and a["calib_verdict"] == "unproven"
+    assert ds.calib_annotation(0.8, "long") == {"calib_n": 408, "calib_hit": 0.3407, "calib_verdict": "unproven"}
+    assert ds.calib_annotation(None, "short")["calib_verdict"] == "insufficient"
 
 
 def test_page_html_uses_calibrated_probability():
     html = ds.PAGE
-    assert "v.p_cal" in html and "参考信息" in html and "24h历史命中34%" in html
+    assert "v.p_cal" in html and "参考信息" in html and "24h样本" in html and "未证实优势" in html
+    assert "样本不足" in html and "calib_verdict" in html and "calib_n" in html
     assert "子模型（原始p）" in html
 
 

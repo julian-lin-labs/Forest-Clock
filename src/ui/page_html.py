@@ -305,13 +305,13 @@ function renderCards(){const st=S.state;if(!st)return;if(!sig('cards'+S.sym,[st.
  root.replaceChildren(...['short','long'].map(hz=>{const k=SHORT[S.sym]+'_'+hz,v=st.preds[k];
   if(!v||v.p==null)return h('div',{class:'card pc'},h('h2',{},HZN[hz]+' 预测'),h('div',{class:'sub'},'预测暂不可用（等待数据或历史不足）'));
   const pu=(v.p_cal!=null?v.p_cal:v.p),isLong=hz==='long',l=Math.min(pu,.5)*100,w=Math.abs(pu-.5)*100,top=v.dir>0||(v.dir===0&&pu>=.5);
+  const ann=isLong?`（24h样本${v.calib_n??'—'}·历史命中${v.calib_hit!=null?fmt(v.calib_hit*100,0)+'%':'—'}，未证实优势）`:(v.calib_verdict==='insufficient'?`（样本不足 n=${v.calib_n??0}，仅供参考）`:(v.calib_n!=null?`（样本${v.calib_n}·历史命中${v.calib_hit!=null?fmt(v.calib_hit*100,0)+'%':'—'}）`:'（样本不足，仅供参考）'));
   return h('div',{class:'card pc'},h('h2',{},HZN[hz]+' 预测',h('span',{class:'sub'},'截至 '+tm(v.ts)+'，每 '+Math.round(st.config.cycle/60)+' 分钟刷新')),
-   h('div',{class:'bd'},h('span',{class:'big '+dcol(v.dir)},isLong?'参考信息':DIR[v.dir]),h('span',{class:'lab'},(isLong?'校准概率':(top?'上涨':'下跌')+'概率')+' '+fmt(Math.max(pu,1-pu)*100,1)+'%'+(isLong?'（24h历史命中34%，仅供参考）':v.dir===0?'（未达开仓阈值，视为观望）':''))),
+   h('div',{class:'bd'},h('span',{class:'big '+dcol(v.dir)},isLong?'参考信息':DIR[v.dir]),h('span',{class:'lab'},(isLong?'校准概率':(top?'上涨':'下跌')+'概率')+' '+fmt(Math.max(pu,1-pu)*100,1)+'%'+ann+(v.dir===0&&!isLong?'（未达开仓阈值，视为观望）':''))),
    h('div',{class:'bar'},h('u'),h('i',{style:`left:${l}%;width:${w}%;background:${pu>=.5?'var(--up)':'var(--dn)'}`})),
    h('div',{class:'kv'},h('span',{},'预期涨跌'),h('b',{class:cls(v.mu)},sg(v.mu*100,3)+'%'),h('span',{},'80%区间'),h('span',{},sg(v.q10*100,2)+'% ~ '+sg(v.q90*100,2)+'%（'+fmt(v.price0*(1+v.q10),v.price0<100?3:0)+' ~ '+fmt(v.price0*(1+v.q90),v.price0<100?3:0)+'）'),
     h('span',{},'预测起点'),h('span',{},fmt(v.price0,v.price0<100?3:2)+' @ '+tm(v.t)),h('span',{},'到期核对'),h('span',{},tm(v.m,true)),
-    h('span',{},'波动估计'),h('span',{},'σ '+fmt(v.sig*100,2)+'%（HAR 与 EWMA 各半）'),h('span',{},'概率校准'),h('span',{},'原始 '+fmt(v.p*100,1)+'% → 校准 '+fmt(pu*100,1)+'%')),
-   h('div',{style:'margin:8px 0'},credChip(v.cred),' ',h('span',{class:'chip'},'实时核对 '+(v.live.n?fmt(v.live.hit*100,0)+'%（n='+v.live.n+'，有效≈'+fmt(v.live.neff,0)+'）':'暂无'))),
+    h('span',{},'波动估计'),h('span',{},'σ '+fmt(v.sig*100,2)+'%（HAR 与 EWMA 各半）'),h('span',{},'概率校准'),h('span',{},'原始 '+fmt(v.p*100,1)+'% → 校准 '+fmt(pu*100,1)+'% '+ann)),   h('div',{style:'margin:8px 0'},credChip(v.cred),' ',h('span',{class:'chip'},'实时核对 '+(v.live.n?fmt(v.live.hit*100,0)+'%（n='+v.live.n+'，有效≈'+fmt(v.live.neff,0)+'）':'暂无'))),
    h('div',{class:'sub'},'子模型（原始p）：'+v.members.map(m=>`${m.name} ${fmt(m.p*100,0)}%（权重 ${fmt(m.w*100,0)}%）`).join('；')),
    h('div',{class:'sub'},'历史滚动回测（样本外）：'+(v.oos.n?`命中 ${fmt(v.oos.hit*100,1)}%，95%区间 ${fmt(v.oos.lo*100,0)}–${fmt(v.oos.hi*100,0)}%，n=${v.oos.n}（有效独立样本≈${fmt(v.oos.neff,0)}），Brier技能 ${v.oos.bss==null?'—':sg(v.oos.bss,3)}`:'—')))}))}
 function renderNews(){const st=S.state;if(!st)return;const f=S.nf||'all';const hasStk=(st.news.stock_items||[]).length>0;

@@ -396,6 +396,47 @@ def calibrate_p(p) -> float | None:
     return pts[-1][1]
 
 
+# 诚实展示（阶段 6 子项 4）：冻结分箱样本量与历史命中（同 cc2fa6e5 live 已结算分箱，
+# realized_up_rate 四舍五入 4 位）；长线用 24h 整体（n=408、命中 0.3407）。与映射同源同冻结合约。
+CALIB_BUCKET_STATS = [(0.1, 0.2, 7, 0.4286), (0.2, 0.3, 12, 0.5000), (0.3, 0.4, 84, 0.4524),
+                      (0.4, 0.5, 268, 0.5261), (0.5, 0.6, 239, 0.4979), (0.6, 0.7, 101, 0.4455),
+                      (0.7, 0.8, 16, 0.5000), (0.8, 0.9, 6, 0.5000)]
+LONG_HIST_STATS = {"n": 408, "hit_rate": 0.3407}
+
+
+def calib_bucket(p) -> dict | None:
+    if p is None:
+        return None
+    for lo, hi, n, hit in CALIB_BUCKET_STATS:
+        if lo <= p < hi or (hi >= 0.9 and p == 1.0):
+            return {"lo": lo, "hi": hi, "n": n, "hit_rate": hit}
+    return None
+
+
+def calib_annotation(p, hz: str) -> dict:
+    """预测旁标注：样本量/历史命中/判定（insufficient n<100；proven 需 n>=100 且命中>=0.55，否则 unproven）。"""
+    if hz == "long":
+        n, hit = LONG_HIST_STATS["n"], LONG_HIST_STATS["hit_rate"]
+    else:
+        b = calib_bucket(p)
+        n, hit = (b["n"], b["hit_rate"]) if b else (0, None)
+    verdict = "insufficient" if n < 100 else ("proven" if (hit is not None and hit >= 0.55) else "unproven")
+    return {"calib_n": n, "calib_hit": hit, "calib_verdict": verdict}
+
+
+def _calib_digest_note(p, hz: str, zh: bool = True) -> str:
+    a = calib_annotation(p, hz)
+    if a["calib_verdict"] == "insufficient":
+        return f"｜样本不足(n={a['calib_n']})" if zh else f"｜insufficient sample (n={a['calib_n']})"
+    hit_s = f"{a['calib_hit']:.0%}" if a["calib_hit"] is not None else "—"
+    if hz == "long":
+        return (f"｜24h样本{a['calib_n']}·命中{hit_s}（未证实）" if zh
+                else f"｜24h sample n={a['calib_n']} hit {hit_s} (unproven)")
+    if a["calib_verdict"] == "unproven":
+        return f"｜样本{a['calib_n']}·历史命中{hit_s}（未证实）" if zh else f"｜sample n={a['calib_n']} hist hit {hit_s} (unproven)"
+    return f"｜样本{a['calib_n']}·历史命中{hit_s}" if zh else f"｜sample n={a['calib_n']} hist hit {hit_s}"
+
+
 def walk_forward(ens: Ensemble, xf, c: list[float], H: int, start: int) -> dict:
     """按时间顺序：先用已成熟标签更新，再预测当前点；返回尚未成熟的预测。"""
     preds: dict[int, tuple] = {}
@@ -1588,7 +1629,7 @@ class Engine:
                             f"｜原始{max(v['p'], 1 - v['p']) * 100:.0f}%)"
                             f"｜{'预期' if zh else 'exp'} {v['mu'] * 100:+.2f}%"
                             f"｜{'区间' if zh else 'range'} [{v['q10'] * 100:+.1f}%, {v['q90'] * 100:+.1f}%]"
-                            f"｜{conf}")
+                            f"｜{conf}{_calib_digest_note(v['p'], hz, zh)}")
 
             # 💡 风控提示
             risk = self._risk_note(zh)
@@ -2059,7 +2100,8 @@ class Engine:
                 oos = m.st_wf()
                 base = {"oos": oos, "live": m.st_live(), "cred": credibility(oos), "label": HZ_LABEL[k.split("_")[1]]}
                 if v:
-                    base.update({"p": v["p"], "p_cal": calibrate_p(v["p"]), "dir": v["dir"], "sig": v["sig"], "mu": v["mu"], "q10": v["q10"], "q90": v["q90"],
+                    base.update({**calib_annotation(v["p"], k.split("_")[1]),
+                                 "p": v["p"], "p_cal": calibrate_p(v["p"]), "dir": v["dir"], "sig": v["sig"], "mu": v["mu"], "q10": v["q10"], "q90": v["q90"],
                                  "price0": v["price"], "t": v["t"], "m": v["m"], "H": v["H"], "ts": v["ts"],
                                  "members": [{"name": n, "p": pp, "w": w} for n, pp, w in zip(m.names, v["ps"], v["w"])]})
                 preds[k] = base
