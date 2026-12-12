@@ -151,6 +151,12 @@ PYTHONPATH=src .venv/bin/python -m run_ingest \
 - 告警级反馈：`scripts/run_alert_level_report.py` 用 `alert_events` 全量事件按类型×15m/1h/4h/24h 统计命中率/平均方向收益/二项显著性（含 Bonferroni），产出 `experiments/*_stage6_alertlevel_<hash>.{json,md}`；首份报告（hash `6e9fdd79`）全部样本不足，无一类型证实优势。
 - 决策见 `docs/decisions/2026-12-12_alert_downgrade.md`：六类统一纯播报口径（不宣称预测/命中率），类型级开关 `TB_ALERT_PUSH_<TYPE>=0`（FAST_MOVE/DIP/ROUND_LEVEL/NEWS/WHALE/CHAIN，缺省开）只落盘不推送；未来关停标准已预先登记（n≥100 且校正不显著/CI 上界<0.5）。
 
+### 2.11 预测反馈自动化（阶段 6 子项 3）
+
+- `scripts/run_feedback_cycle.py`：按阶段 3 口径重跑反馈报告（`experiments/*_stage3_feedback_*.{json,md}` 按日期归档）→ 与上期报告漂移对比（`src/research/feedback_drift.py`；命中率 |Δ|≥0.05、Brier |Δ|≥0.02、ECE |Δ|≥0.03，两侧 n≥100 才判定）→ 产出 `experiments/*_stage6_feedback_cycle_*.{json,md}`；超阈值经 Telegram（与看板同一凭据来源）告警，无凭据/失败在状态文件如实记录。
+- 状态文件 `data/dashboard/feedback_cycle_state.json`（last_run_at/last_success_at/error/drift_alerts/delivery），供 `/api/health`（2.12）读取；循环失败也写状态并保留上次成功时刻。
+- cron：`scripts/install_feedback_cron.sh`（幂等，每天 08:05，日志 `data/dashboard/feedback_cycle.log`）。
+
 ### 3. 备份与恢复说明
 
 需要备份的数据分两部分：

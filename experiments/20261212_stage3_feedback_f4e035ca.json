@@ -1,0 +1,429 @@
+{
+  "calibration": {
+    "live": {
+      "brier": 0.267455892209178,
+      "buckets": [
+        {
+          "bucket": "0.0-0.1",
+          "gap": null,
+          "mean_p": null,
+          "n": 0,
+          "realized_up_rate": null
+        },
+        {
+          "bucket": "0.1-0.2",
+          "gap": -0.2578968538768415,
+          "mean_p": 0.17067457469458702,
+          "n": 7,
+          "realized_up_rate": 0.42857142857142855
+        },
+        {
+          "bucket": "0.2-0.3",
+          "gap": -0.22009438406990234,
+          "mean_p": 0.2560960921205738,
+          "n": 21,
+          "realized_up_rate": 0.47619047619047616
+        },
+        {
+          "bucket": "0.3-0.4",
+          "gap": -0.25632216998567503,
+          "mean_p": 0.36339613987347985,
+          "n": 142,
+          "realized_up_rate": 0.6197183098591549
+        },
+        {
+          "bucket": "0.4-0.5",
+          "gap": -0.07429591640586375,
+          "mean_p": 0.44850043617772284,
+          "n": 329,
+          "realized_up_rate": 0.5227963525835866
+        },
+        {
+          "bucket": "0.5-0.6",
+          "gap": 0.026337642570655406,
+          "mean_p": 0.5441947854277983,
+          "n": 280,
+          "realized_up_rate": 0.5178571428571429
+        },
+        {
+          "bucket": "0.6-0.7",
+          "gap": 0.16373734640441462,
+          "mean_p": 0.6359595686266368,
+          "n": 108,
+          "realized_up_rate": 0.4722222222222222
+        },
+        {
+          "bucket": "0.7-0.8",
+          "gap": 0.24094688250839746,
+          "mean_p": 0.7409468825083975,
+          "n": 20,
+          "realized_up_rate": 0.5
+        },
+        {
+          "bucket": "0.8-0.9",
+          "gap": 0.3192088144387125,
+          "mean_p": 0.8192088144387125,
+          "n": 6,
+          "realized_up_rate": 0.5
+        },
+        {
+          "bucket": "0.9-1.0",
+          "gap": null,
+          "mean_p": null,
+          "n": 0,
+          "realized_up_rate": null
+        }
+      ],
+      "interval_coverage": 0.8532311062431545,
+      "n_resolved": 913,
+      "own_horizon_hit_rate": 0.4764512595837897
+    },
+    "warm_historical_not_online": {
+      "brier": 0.26307400306749096,
+      "buckets": [
+        {
+          "bucket": "0.0-0.1",
+          "gap": null,
+          "mean_p": null,
+          "n": 0,
+          "realized_up_rate": null
+        },
+        {
+          "bucket": "0.1-0.2",
+          "gap": null,
+          "mean_p": null,
+          "n": 0,
+          "realized_up_rate": null
+        },
+        {
+          "bucket": "0.2-0.3",
+          "gap": -0.38772856145566786,
+          "mean_p": 0.27893810521099877,
+          "n": 3,
+          "realized_up_rate": 0.6666666666666666
+        },
+        {
+          "bucket": "0.3-0.4",
+          "gap": -0.24666327807604327,
+          "mean_p": 0.3644478330350679,
+          "n": 54,
+          "realized_up_rate": 0.6111111111111112
+        },
+        {
+          "bucket": "0.4-0.5",
+          "gap": -0.1000819742811686,
+          "mean_p": 0.4503767413151617,
+          "n": 109,
+          "realized_up_rate": 0.5504587155963303
+        },
+        {
+          "bucket": "0.5-0.6",
+          "gap": 0.042114861730999986,
+          "mean_p": 0.5471653667815051,
+          "n": 99,
+          "realized_up_rate": 0.5050505050505051
+        },
+        {
+          "bucket": "0.6-0.7",
+          "gap": 0.20878712342269623,
+          "mean_p": 0.6412195558551287,
+          "n": 37,
+          "realized_up_rate": 0.43243243243243246
+        },
+        {
+          "bucket": "0.7-0.8",
+          "gap": -0.14351000210620202,
+          "mean_p": 0.756489997893798,
+          "n": 10,
+          "realized_up_rate": 0.9
+        },
+        {
+          "bucket": "0.8-0.9",
+          "gap": -0.19515071257048477,
+          "mean_p": 0.8048492874295152,
+          "n": 1,
+          "realized_up_rate": 1.0
+        },
+        {
+          "bucket": "0.9-1.0",
+          "gap": null,
+          "mean_p": null,
+          "n": 0,
+          "realized_up_rate": null
+        }
+      ],
+      "interval_coverage": 0.7476038338658147,
+      "n_resolved": 313,
+      "own_horizon_hit_rate": 0.4696485623003195
+    }
+  },
+  "config": {
+    "calibration_buckets": 10,
+    "config_hash": "938361e8734f4186bb9804deb883beb8993d91b26e31c44868c62eef00a4be5b",
+    "dedup_window_min": 60,
+    "horizons_min": [
+      15,
+      60,
+      240,
+      1440
+    ]
+  },
+  "data_hash": "f4e035caf5fc16b997245624b16c70643ad09f81dc88c38b106aab6101e2ad6f",
+  "duplicate_rate_live": {
+    "by_k": {
+      "BTC_long": {
+        "duplicate_rate": 0.9725085910652921,
+        "n_directional": 291,
+        "n_repeats": 283
+      },
+      "BTC_short": {
+        "duplicate_rate": 0.9320652173913043,
+        "n_directional": 368,
+        "n_repeats": 343
+      },
+      "ETH_long": {
+        "duplicate_rate": 0.9763313609467456,
+        "n_directional": 169,
+        "n_repeats": 165
+      },
+      "ETH_short": {
+        "duplicate_rate": 0.9338842975206612,
+        "n_directional": 363,
+        "n_repeats": 339
+      }
+    },
+    "dedup_window_min": 60,
+    "duplicate_rate": 0.9487825356842989,
+    "n_directional": 1191,
+    "n_repeats": 1130
+  },
+  "forward_horizons_live": {
+    "15m": {
+      "by_k": {
+        "BTC_long": {
+          "false_alarm_rate": 0.4639175257731959,
+          "hit_rate": 0.5360824742268041,
+          "hits": 156,
+          "mean_signed_ret": 0.00025424032777446667,
+          "n": 291
+        },
+        "BTC_short": {
+          "false_alarm_rate": 0.5397260273972603,
+          "hit_rate": 0.4602739726027397,
+          "hits": 168,
+          "mean_signed_ret": -0.0004082382021768619,
+          "n": 365
+        },
+        "ETH_long": {
+          "false_alarm_rate": 0.514792899408284,
+          "hit_rate": 0.48520710059171596,
+          "hits": 82,
+          "mean_signed_ret": 0.00023168851329282453,
+          "n": 169
+        },
+        "ETH_short": {
+          "false_alarm_rate": 0.49035812672176304,
+          "hit_rate": 0.509641873278237,
+          "hits": 185,
+          "mean_signed_ret": -0.00030649113720286766,
+          "n": 363
+        }
+      },
+      "n_neutral_excluded": 786,
+      "n_unavailable_price": 3,
+      "overall": {
+        "false_alarm_rate": 0.5025252525252526,
+        "hit_rate": 0.49747474747474746,
+        "hits": 591,
+        "mean_signed_ret": -0.00012384169399860134,
+        "n": 1188
+      }
+    },
+    "1h": {
+      "by_k": {
+        "BTC_long": {
+          "false_alarm_rate": 0.43986254295532645,
+          "hit_rate": 0.5601374570446735,
+          "hits": 163,
+          "mean_signed_ret": 0.001148734936763977,
+          "n": 291
+        },
+        "BTC_short": {
+          "false_alarm_rate": 0.5248618784530387,
+          "hit_rate": 0.47513812154696133,
+          "hits": 172,
+          "mean_signed_ret": -0.0008276037306015157,
+          "n": 362
+        },
+        "ETH_long": {
+          "false_alarm_rate": 0.4674556213017751,
+          "hit_rate": 0.5325443786982249,
+          "hits": 90,
+          "mean_signed_ret": 0.00029563189970165804,
+          "n": 169
+        },
+        "ETH_short": {
+          "false_alarm_rate": 0.5041551246537397,
+          "hit_rate": 0.49584487534626037,
+          "hits": 179,
+          "mean_signed_ret": -0.0007863410049899326,
+          "n": 361
+        }
+      },
+      "n_neutral_excluded": 786,
+      "n_unavailable_price": 8,
+      "overall": {
+        "false_alarm_rate": 0.4894336432797971,
+        "hit_rate": 0.5105663567202029,
+        "hits": 604,
+        "mean_signed_ret": -0.00016840067255386042,
+        "n": 1183
+      }
+    },
+    "24h": {
+      "by_k": {
+        "BTC_long": {
+          "false_alarm_rate": 0.5608108108108107,
+          "hit_rate": 0.4391891891891892,
+          "hits": 65,
+          "mean_signed_ret": -0.0008453852541846722,
+          "n": 148
+        },
+        "BTC_short": {
+          "false_alarm_rate": 0.7295081967213115,
+          "hit_rate": 0.27049180327868855,
+          "hits": 66,
+          "mean_signed_ret": -0.016446348571339694,
+          "n": 244
+        },
+        "ETH_long": {
+          "false_alarm_rate": 0.2564102564102564,
+          "hit_rate": 0.7435897435897436,
+          "hits": 29,
+          "mean_signed_ret": 0.005379699430469123,
+          "n": 39
+        },
+        "ETH_short": {
+          "false_alarm_rate": 0.6906779661016949,
+          "hit_rate": 0.3093220338983051,
+          "hits": 73,
+          "mean_signed_ret": -0.0074556780350094436,
+          "n": 236
+        }
+      },
+      "n_neutral_excluded": 786,
+      "n_unavailable_price": 524,
+      "overall": {
+        "false_alarm_rate": 0.6506746626686657,
+        "hit_rate": 0.3493253373313343,
+        "hits": 233,
+        "mean_signed_ret": -0.008527373024737855,
+        "n": 667
+      }
+    },
+    "4h": {
+      "by_k": {
+        "BTC_long": {
+          "false_alarm_rate": 0.4810996563573883,
+          "hit_rate": 0.5189003436426117,
+          "hits": 151,
+          "mean_signed_ret": 0.004238082971820921,
+          "n": 291
+        },
+        "BTC_short": {
+          "false_alarm_rate": 0.5847953216374269,
+          "hit_rate": 0.4152046783625731,
+          "hits": 142,
+          "mean_signed_ret": -0.0032532284142503757,
+          "n": 342
+        },
+        "ETH_long": {
+          "false_alarm_rate": 0.5207100591715976,
+          "hit_rate": 0.47928994082840237,
+          "hits": 81,
+          "mean_signed_ret": -0.0002970112200837578,
+          "n": 169
+        },
+        "ETH_short": {
+          "false_alarm_rate": 0.48857142857142855,
+          "hit_rate": 0.5114285714285715,
+          "hits": 179,
+          "mean_signed_ret": -0.0016152884786651974,
+          "n": 350
+        }
+      },
+      "n_neutral_excluded": 786,
+      "n_unavailable_price": 39,
+      "overall": {
+        "false_alarm_rate": 0.5199652777777778,
+        "hit_rate": 0.4800347222222222,
+        "hits": 553,
+        "mean_signed_ret": -0.00042957277482700933,
+        "n": 1152
+      }
+    }
+  },
+  "gaps": [
+    "alerts 表仅存每个 key 的最后触发时间（key 为哈希值），无事件级历史（时间/类型/文案），告警级 15m/1h/4h/24h 命中与重复统计无数据可算；本报告未用预测数据冒充告警表现。",
+    "long 周期 live 预测 unresolved n=1046（15 天 horizon 未到期），自身 horizon 的结算统计为空缺；表中 15m–24h 为价格序列前向评估，与到期结算口径分开。",
+    "warm 记录 n=349 为启动时登记的历史滚动回测预测，仅出现在 warm 校准对照中，不计入线上口径。",
+    "15m horizon 有 n=3 条 live 方向性预测无可用前向价格（超出价格序列范围或序列缺口），已在该 horizon 的 n_unavailable_price 如实计数。",
+    "1h horizon 有 n=8 条 live 方向性预测无可用前向价格（超出价格序列范围或序列缺口），已在该 horizon 的 n_unavailable_price 如实计数。",
+    "4h horizon 有 n=39 条 live 方向性预测无可用前向价格（超出价格序列范围或序列缺口），已在该 horizon 的 n_unavailable_price 如实计数。",
+    "24h horizon 有 n=524 条 live 方向性预测无可用前向价格（超出价格序列范围或序列缺口），已在该 horizon 的 n_unavailable_price 如实计数。"
+  ],
+  "generated_at": "2026-12-12T04:44:26.983309+00:00",
+  "git_commit": "71c580e",
+  "hints": [],
+  "schema_version": 1,
+  "sim_trades": {
+    "by_k": {
+      "BTC_short": {
+        "n": 61,
+        "total_pnl": -584.7590399381811,
+        "win_rate": 0.3770491803278688
+      },
+      "ETH_short": {
+        "n": 61,
+        "total_pnl": -779.5920211088307,
+        "win_rate": 0.3770491803278688
+      }
+    },
+    "by_reason": {
+      "到期结算": {
+        "n": 114,
+        "total_pnl": -587.6673161546448,
+        "win_rate": 0.40350877192982454
+      },
+      "止损": {
+        "n": 8,
+        "total_pnl": -776.683744892367,
+        "win_rate": 0.0
+      }
+    },
+    "n": 122,
+    "total_pnl": -1364.3510610470119,
+    "win_rate": 0.3770491803278688
+  },
+  "sources": {
+    "n_live": 1977,
+    "n_other_src": 0,
+    "n_predictions": 2326,
+    "n_trades": 122,
+    "n_warm": 349,
+    "price_series": {
+      "BTCUSDT": {
+        "end": "2026-12-12T04:42:00+00:00",
+        "n_bars": 4373,
+        "start": "2026-12-09T03:50:00+00:00"
+      },
+      "ETHUSDT": {
+        "end": "2026-12-12T04:42:00+00:00",
+        "n_bars": 4373,
+        "start": "2026-12-09T03:50:00+00:00"
+      }
+    },
+    "range_end": "2026-12-12T04:41:51.821000+00:00",
+    "range_start": "2026-11-25T00:00:00+00:00"
+  }
+}

@@ -1,0 +1,90 @@
+{
+  "as_of": "2026-12-12T04:43:00+00:00",
+  "current_report": {
+    "data_hash": "f4e035caf5fc16b997245624b16c70643ad09f81dc88c38b106aab6101e2ad6f",
+    "path": "/home/julian/forest-clock/experiments/20261212_stage3_feedback_f4e035ca.json"
+  },
+  "data_hash": "ed9f4fc995704dce",
+  "delivery": {
+    "detail": "无漂移告警",
+    "status": "not_needed"
+  },
+  "drift": {
+    "alerts": [],
+    "comparable_cells": 6,
+    "min_n": 100,
+    "rows": [
+      {
+        "alert": false,
+        "comparable": true,
+        "current": 0.5105663567202029,
+        "delta": -0.0004226542688080537,
+        "metric": "hit_rate:1h",
+        "note": "",
+        "prev": 0.510989010989011,
+        "threshold": 0.05
+      },
+      {
+        "alert": false,
+        "comparable": true,
+        "current": 0.4800347222222222,
+        "delta": 0.026780284352399708,
+        "metric": "hit_rate:4h",
+        "note": "",
+        "prev": 0.4532544378698225,
+        "threshold": 0.05
+      },
+      {
+        "alert": false,
+        "comparable": true,
+        "current": 0.49747474747474746,
+        "delta": 0.007700796990355641,
+        "metric": "hit_rate:15m",
+        "note": "",
+        "prev": 0.4897739504843918,
+        "threshold": 0.05
+      },
+      {
+        "alert": false,
+        "comparable": true,
+        "current": 0.3493253373313343,
+        "delta": 0.008639062821530374,
+        "metric": "hit_rate:24h",
+        "note": "",
+        "prev": 0.34068627450980393,
+        "threshold": 0.05
+      },
+      {
+        "alert": false,
+        "comparable": true,
+        "current": 0.267455892209178,
+        "delta": 0.005304924502638586,
+        "metric": "brier:live",
+        "note": "",
+        "prev": 0.2621509677065394,
+        "threshold": 0.02
+      },
+      {
+        "alert": false,
+        "comparable": true,
+        "current": 0.10850025032460174,
+        "delta": 0.013911914314332433,
+        "metric": "ece:live",
+        "note": "",
+        "prev": 0.09458833601026931,
+        "threshold": 0.03
+      }
+    ],
+    "thresholds": {
+      "brier": 0.02,
+      "ece": 0.03,
+      "hit_rate": 0.05
+    }
+  },
+  "generated_at": "2026-12-12T04:44:27.004333+00:00",
+  "git_commit": "71c580e",
+  "previous_report": {
+    "data_hash": "cc2fa6e5e066bce26c2d4e718724b16148a9eb63ed7375a5c1c0156d80570887",
+    "path": "/home/julian/forest-clock/experiments/20261211_stage3_feedback_cc2fa6e5.json"
+  }
+}
