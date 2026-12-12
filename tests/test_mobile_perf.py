@@ -71,19 +71,19 @@ def test_logo_192_served_small():
 
 def test_mobile_true_responsive_css():
     page = ph.PAGE
-    assert ".chips{margin-left:0;width:100%}" in page
-    assert "body{font-size:15px}" in page
-    assert "table{display:block;overflow-x:auto}" in page
+    assert ".chips{display:flex;gap:8px;overflow-x:auto" in page  # 巨鲸横排胶囊（原型第二版）
+    assert "overflow-x:hidden" in page  # 只上下滑
+    assert "body{font-size:15px}" in page or "--fs-base:15px" in page
     assert "setInterval(poll,5000)" in page and "_etagCache" in page
 
 
 def test_refresh_button_icon_component():
     page = ph.PAGE
-    # 页眉瘦身：刷新收进 ··· 菜单（FCUI 的 fc-m-refresh），页眉只留 Logo+标题+···
+    # iOS 规范 + 原型第二版修订: 下拉刷新为唯一刷新入口, 菜单与页面都不放刷新按钮
     assert 'class="fc-more" id="moreBtn"' in page and 'aria-label="更多操作"' in page
-    assert "fc-m-refresh" in page and "FCUI.init" in page
-    assert 'id="refresh"' not in page
+    assert "fc-m-refresh" not in page and 'id="arefresh"' not in page
+    assert "ptr-spin" in page and "FCUI.toast" in page
     assert "⟳" not in page
-    # 告警页刷新仍为图标按钮组件并带旋转加载态样式
-    assert ".iconbtn.spinning svg" in page and "fcspin" in page
-    assert "M21 12a9 9 0 1 1-2.64-6.36" in page
+    assert "inputmode=\"decimal\"" in page or "inputmode:'decimal'" in page or 'inputmode="decimal"' in page
+    assert "confirmDanger" in page and "dangerbtn" in page
+    assert "prompt(" not in page and "confirm(" not in page and "alert(" not in page

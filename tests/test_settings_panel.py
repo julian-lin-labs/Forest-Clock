@@ -104,3 +104,7 @@ def test_page_wires_settings_defs():
     assert "/api/settings/alert-type" in page and "SETTINGS_DEFS" in page
     assert "FCUI.init" in page and 'class="fc-more" id="moreBtn"' in page
     assert 'id="refresh"' not in page and "cPhase" not in page
+    # 原型第二版：巨鲸横排胶囊 + 持仓卡片 + 预测人话 + 菜单扩容
+    assert 'id="whaleChips"' in page and 'id="wposCards"' in page
+    assert "fc-m-whale" in page and "fc-m-status" in page and "每只巨鲸单独设置" in page
+    assert "过去十次大约对" in page and "查看详情" in page and "whale:" in page

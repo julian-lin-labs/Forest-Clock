@@ -92,7 +92,7 @@ def test_render_whale_list_smoke(tmp_path):
     harness = """
 const _boxes={};
 const $=s=>_boxes[s]||(_boxes[s]={children:[],textContent:'',className:'',style:{},classList:{toggle(){}},options:[],replaceChildren(...r){this.children=r}});
-const rowsBox=$('#wlist');
+const rowsBox=$('#whaleChips');
 const h=(t,a={},...c)=>({t,c});
 const fmt=(x,d=2)=>x==null?'—':Number(x).toFixed(d);
 const cls=v=>v>=0?'up':'dn';
@@ -113,10 +113,10 @@ const S={whaleSel:null,whaleEdit:null,state:{whale:{addrs:[
  pnl:{}}}};
 """ + fn + """
 S.whaleEdit='0x'+'2'*40; renderWhaleList();
-if(rowsBox.children.length!==5)throw new Error('rows='+rowsBox.children.length);
+if(rowsBox.children.length!==4)throw new Error('rows='+rowsBox.children.length);
 console.log('renderWhaleList OK rows='+rowsBox.children.length);
 S.whaleEdit=null; rowsBox.children=[]; renderWhaleList();
-if(rowsBox.children.length!==5)throw new Error('rows2='+rowsBox.children.length);
+if(rowsBox.children.length!==4)throw new Error('rows2='+rowsBox.children.length);
 console.log('renderWhaleList2 OK rows='+rowsBox.children.length);
 S.sym='BTCUSDT';
 S.state.config={symbols:['BTCUSDT','ETHUSDT'],shorts:{BTCUSDT:'BTC',ETHUSDT:'ETH'},cycle:300,capital:10000,cost_rt:0.001,strict:true};
@@ -136,5 +136,5 @@ console.log('renderTop+renderCards OK');
     p.write_text(harness, encoding="utf-8")
     r = subprocess.run(["node", str(p)], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
-    assert "OK rows=5" in r.stdout
+    assert "OK rows=4" in r.stdout
     assert "four views smoke OK" in r.stdout

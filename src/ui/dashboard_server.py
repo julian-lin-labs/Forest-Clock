@@ -2200,14 +2200,14 @@ class Engine:
         pc = lambda base: (price / base - 1) * 100 if base else None
         jan1 = int(datetime(datetime.now(timezone.utc).year, 1, 1, tzinfo=timezone.utc).timestamp() * 1000)
         ytd = next((b[1] for b in daily if b[0] == jan1), None)
-        rows = [("24 hours", tk["chg_pct"])]
-        for lab, n in (("1 week", 7), ("1 month", 30), ("3 months", 90), ("6 months", 180)):
+        rows = [("近 24 小时", tk["chg_pct"])]
+        for lab, n in (("近一周", 7), ("近一个月", 30), ("近三个月", 90), ("近半年", 180)):
             rows.append((lab, pc(daily[-1 - n][1]) if len(daily) > n else None))
-        rows.append(("Year to date", pc(ytd)))
-        rows.append(("1 year", pc(daily[-366][1]) if len(daily) > 365 else None))
-        rows.append(("5 years", pc(monthly[-61][1]) if len(monthly) > 60 else None))
-        rows.append(("10 years", pc(monthly[-121][1]) if len(monthly) > 120 else None))
-        rows.append(("All time", pc(monthly[0][1]) if monthly else None))
+        rows.append(("今年以来", pc(ytd)))
+        rows.append(("近一年", pc(daily[-366][1]) if len(daily) > 365 else None))
+        rows.append(("近五年", pc(monthly[-61][1]) if len(monthly) > 60 else None))
+        rows.append(("近十年", pc(monthly[-121][1]) if len(monthly) > 120 else None))
+        rows.append(("成立以来", pc(monthly[0][1]) if monthly else None))
         out = [{"label": a, "pct": b} for a, b in rows]
         self.stats_cache[sym] = (time.time(), out)
         return out

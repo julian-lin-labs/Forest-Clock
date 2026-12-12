@@ -19,7 +19,8 @@ def test_mobile_alerts_view_structure_and_a11y():
     html = ds.PAGE
     # 视图与导航（桌面顶栏 + ≤820px 底部导航共用 VIEWS）
     assert 'id="v-alerts"' in html and "'alerts','告警','alerts'" in html and "NAVICONS" in html  # 阶段 7 验收修复：emoji 图标改 SVG
-    for el in ("ahealth", "aalerts", "arisk", "arefresh"):
+    assert 'id="arefresh"' not in html and "ptr-spin" in html  # iOS 规范: 下拉刷新唯一入口, 无刷新按钮
+    for el in ("ahealth", "aalerts", "arisk"):
         assert f'id="{el}"' in html
     # 移动端三件套数据：健康 / 告警列表 / 风险，仅在告警视图拉取
     for path in ("api('/api/health')", "api('/api/alerts?limit=30')", "api('/api/risk')"):
