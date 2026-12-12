@@ -47,6 +47,7 @@ class HyperliquidWhale:
                  move_threshold_usd: float = MOVE_THRESHOLD_USD,
                  notify_tg: bool = True, notify_email: bool = True, digest: bool = True,
                  joined_at: float | None = None, joined_account_value: float | None = None,
+                 xyz_baseline_adjusted: bool = False,
                  health_cb=None) -> None:
         self.address = address
         self.label = label
@@ -64,6 +65,7 @@ class HyperliquidWhale:
         self.last_change: dict = {}        # coin -> 最近变动信息
         self._prev_positions: dict[str, float] = {}   # coin -> szi（上次快照，用于对比）
         self._primed = False               # 首轮只登记不推送（避免重启后把既有持仓误报为「新开仓」）
+        self._xyz_baseline_adjusted = bool(xyz_baseline_adjusted)
         self._health_cb = health_cb        # 可选健康上报回调 (key, ok, err)
 
     def to_config(self) -> dict:
@@ -77,6 +79,7 @@ class HyperliquidWhale:
             "digest": self.digest,
             "joined_at": self.joined_at,
             "joined_account_value": self.joined_account_value,
+            "xyz_baseline_adjusted": self._xyz_baseline_adjusted,
         }
 
     @classmethod
@@ -93,13 +96,14 @@ class HyperliquidWhale:
             digest=cfg.get("digest", True),
             joined_at=cfg.get("joined_at"),
             joined_account_value=cfg.get("joined_account_value"),
+            xyz_baseline_adjusted=bool(cfg.get("xyz_baseline_adjusted", False)),
             health_cb=health_cb,
         )
 
     # ---------- 采集 ----------
 
-    def _fetch_state(self) -> dict:
-        d = _post({"type": "clearinghouseState", "user": self.address})
+    @staticmethod
+    def _parse_clearinghouse(d: dict) -> dict:
         ms = d.get("marginSummary", {}) or {}
         positions = []
         for ap in d.get("assetPositions", []) or []:
@@ -118,8 +122,26 @@ class HyperliquidWhale:
                 "liq_px": float(p.get("liquidationPx") or 0) if p.get("liquidationPx") else None,
                 "notional": abs(szi) * float(p.get("entryPx") or 0),
             })
-        return {"ok": True, "account_value": float(ms.get("accountValue") or 0),
+        return {"account_value": float(ms.get("accountValue") or 0),
                 "margin_used": float(ms.get("totalMarginUsed") or 0),
+                "positions": positions}
+
+    def _fetch_state(self) -> dict:
+        # 主 dex + xyz builder dex 合并：xyz:XYZ100 等 builder 仓位不在主接口返回里（按 dex 单独查），
+        # xyz 查询失败只降级为缺该 dex 仓位，不拖垮主快照。
+        main = self._parse_clearinghouse(_post({"type": "clearinghouseState", "user": self.address}))
+        positions = list(main["positions"])
+        account_value, margin_used, xyz_account_value = main["account_value"], main["margin_used"], 0.0
+        try:
+            xd = self._parse_clearinghouse(_post({"type": "clearinghouseState", "user": self.address, "dex": "xyz"}))
+            positions += xd["positions"]
+            xyz_account_value = xd["account_value"]
+            account_value += xd["account_value"]
+            margin_used += xd["margin_used"]
+        except Exception:
+            pass
+        return {"ok": True, "account_value": account_value,
+                "margin_used": margin_used, "xyz_account_value": xyz_account_value,
                 "positions": positions, "ts": time.time()}
 
     def _fetch_fills(self) -> list[dict]:
@@ -218,6 +240,11 @@ class HyperliquidWhale:
             self.snapshot = state
             if self.joined_account_value is None:
                 self.joined_account_value = state.get("account_value", 0)
+                self._xyz_baseline_adjusted = True  # 首次基线已是合并口径，无需再调整
+            elif not self._xyz_baseline_adjusted:
+                # 旧基线为主 dex 口径：一次性并入当前 xyz 账户价值，避免合并后加入后盈亏跳变一个 xyz 余额
+                self.joined_account_value += state.get("xyz_account_value", 0) or 0
+                self._xyz_baseline_adjusted = True
             self._primed = True
         if first:
             return True, None   # 首轮只登记，不推送（重启后不误报既有持仓为新开仓）
