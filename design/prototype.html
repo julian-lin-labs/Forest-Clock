@@ -1,0 +1,105 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>森林时钟 · 设计原型</title>
+<style>
+:root{--brand:#195432;--brand-soft:#d1e4d4;--paper:#f7f7f5;--accent:#c98a2d;--ink:#131722;--ink-2:#6a6d78;--line:#e6e7ea;--card:#fff;--up:#089981;--down:#f23645;--r:16px;--shadow:0 1px 2px rgba(19,23,34,.06),0 4px 16px rgba(19,23,34,.06)}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font-family:-apple-system,"PingFang SC",sans-serif;padding-bottom:96px}
+header{position:sticky;top:0;display:flex;align-items:center;gap:10px;padding:10px 16px;background:rgba(247,247,245,.92);backdrop-filter:blur(8px);z-index:20}
+header .logo{width:32px;height:32px;border-radius:8px;background:var(--brand);color:#fff;display:grid;place-items:center;font-size:18px}
+header h1{font-size:17px;margin:0}header .sp{flex:1}
+.more{width:40px;height:40px;border:0;border-radius:50%;background:transparent;font-size:20px;letter-spacing:2px;cursor:pointer}
+.card{background:var(--card);border-radius:var(--r);box-shadow:var(--shadow);padding:16px;margin:12px 16px}
+.card h2{font-size:13px;color:var(--ink-2);margin:0 0 8px;font-weight:500}
+.num{font-size:28px;font-weight:700;font-variant-numeric:tabular-nums}
+.up{color:var(--up)}.down{color:var(--down)}.muted{color:var(--ink-2);font-size:13px}
+.seg{display:flex;background:#f0f3fa;border-radius:999px;padding:3px;gap:3px;margin:12px 16px 0}
+.seg button{flex:1;border:0;background:transparent;padding:8px 0;border-radius:999px;font-size:14px;color:var(--ink-2);min-height:40px;cursor:pointer}
+.seg button[aria-selected=true]{background:#fff;color:var(--ink);font-weight:600;box-shadow:0 1px 4px rgba(19,23,34,.12)}
+.row{display:flex;align-items:center;gap:12px;padding:13px 0;border-bottom:1px solid var(--line)}
+.row:last-child{border-bottom:0}.grow{flex:1;min-width:0}
+.pos{border:1px solid var(--line);border-radius:12px;padding:12px;margin-top:10px}
+.pos .top{display:flex;justify-content:space-between;font-weight:600}
+.badge{display:inline-block;padding:2px 8px;border-radius:999px;background:var(--brand-soft);color:var(--brand);font-size:12px}
+.badge.amber{background:#f7ead2;color:var(--accent)}
+.expand{width:100%;border:0;background:none;padding:12px;color:var(--brand);font-size:14px;cursor:pointer}
+details{margin-top:10px}summary{color:var(--ink-2);font-size:13px;cursor:pointer;padding:6px 0}
+.tabbar{position:fixed;left:16px;right:16px;bottom:calc(12px + env(safe-area-inset-bottom));display:flex;background:rgba(255,255,255,.94);backdrop-filter:blur(10px);border-radius:999px;box-shadow:0 4px 24px rgba(19,23,34,.16);padding:6px;z-index:30}
+.tabbar button{flex:1;border:0;background:transparent;border-radius:999px;padding:10px 0;font-size:12px;color:var(--ink-2);min-height:48px;cursor:pointer}
+.tabbar button[aria-current=page]{background:var(--brand);color:#fff;font-weight:600}
+.mask{position:fixed;inset:0;background:rgba(19,23,34,.4);z-index:40}
+.panel{position:fixed;left:0;right:0;bottom:0;z-index:41;background:#fff;border-radius:20px 20px 0 0;padding:8px 20px calc(20px + env(safe-area-inset-bottom));max-height:82vh;overflow:auto}
+.grab{width:36px;height:5px;border-radius:3px;background:#d9dade;margin:6px auto 12px}
+.menu-item{display:flex;width:100%;text-align:left;border:0;background:none;padding:15px 2px;font-size:16px;border-bottom:1px solid var(--line);cursor:pointer;min-height:52px}
+.switch{position:relative;width:51px;height:31px;flex:none}
+.switch input{opacity:0;width:100%;height:100%;margin:0;cursor:pointer}
+.switch i{position:absolute;inset:0;background:#e9e9ea;border-radius:999px;transition:.2s;pointer-events:none}
+.switch i::after{content:"";position:absolute;left:2px;top:2px;width:27px;height:27px;background:#fff;border-radius:50%;box-shadow:0 1px 4px rgba(0,0,0,.25);transition:.2s}
+.switch input:checked+i{background:var(--brand)}
+.switch input:checked+i::after{transform:translateX(20px)}
+</style></head><body>
+<header><div class="logo">🌲</div><h1>森林时钟</h1><div class="sp"></div>
+<button class="more" id="more" aria-label="更多">···</button></header>
+
+<div class="seg" role="tablist">
+<button aria-selected="true">巨鲸</button><button aria-selected="false">链上地址</button></div>
+
+<section class="card"><h2>关注的巨鲸</h2>
+<div class="row"><div class="grow"><b>巨鲸2号</b><div class="muted">4889bbf…dcd87d</div></div>
+<div class="up"><b>+650,488</b></div></div>
+<div class="row"><div class="grow"><b>巨鲸3号</b><div class="muted">517639a…5cc032</div></div>
+<div class="up"><b>+1,391,153</b></div></div>
+<div class="row"><div class="grow"><b>巨鲸5号</b><div class="muted">f250df5…e4f925</div></div>
+<div class="down"><b>-163,783</b></div></div>
+</section>
+
+<section class="card"><h2>巨鲸3号的持仓 · 共 24 条</h2>
+<div id="positions"></div>
+<button class="expand" id="expand">展开全部 24 条</button></section>
+
+<section class="card"><h2>未来 1 小时</h2>
+<div class="num">偏向看多</div>
+<p>把握不大，历史命中约 45%，跟抛硬币差不多，别当交易依据。</p>
+<p class="muted">预计在 47,234 到 47,869 之间波动。</p>
+<details><summary>查看详情</summary>
+<p class="muted">上涨概率 50.4%（样本 101）· 预期涨跌 +0.109% · 波动估计 0.52% · 子模型与回测细节在此展开。</p></details>
+</section>
+
+<nav class="tabbar">
+<button aria-current="page">行情</button><button>仓位</button><button>告警</button><button>新闻</button></nav>
+
+<script>
+const coins=[["BTC","做多","40倍","+12,340","开仓 47,006 · 现价 47,462"],["ETH","做空","10倍","-3,210","开仓 1,520 · 现价 1,453"],["SOL","做多","5倍","+860","开仓 98 · 现价 104"],["HYPE","做多","3倍","+2,140","开仓 28 · 现价 31"],["DOGE","做空","5倍","-420","开仓 0.21 · 现价 0.19"]];
+for(let i=0;i<19;i++)coins.push(["币种"+(i+6),i%2?"做空":"做多","3倍",(i%2?"-":"+")+(100+i*37),"开仓价 · 现价"]);
+let open=false;
+function render(){
+  const list=open?coins:coins.slice(0,5);
+  document.getElementById('positions').innerHTML=list.map(c=>`
+   <div class="pos"><div class="top"><span>${c[0]} <span class="badge">${c[1]}</span>
+   <span class="badge amber">${c[2]}</span></span><span class="${c[3][0]==='+'?'up':'down'}">${c[3]}</span></div>
+   <div class="muted" style="margin-top:6px">${c[4]}</div></div>`).join('');
+  document.getElementById('expand').textContent=open?'收起':'展开全部 '+coins.length+' 条';
+}
+render();
+document.getElementById('expand').onclick=()=>{open=!open;render()};
+function sheet(title,html){
+  closeSheet();
+  const w=document.createElement('div');w.id='sheet';
+  w.innerHTML=`<div class="mask"></div><div class="panel"><div class="grab"></div><h3>${title}</h3>${html}</div>`;
+  document.body.appendChild(w);w.querySelector('.mask').onclick=closeSheet;return w;
+}
+function closeSheet(){const s=document.getElementById('sheet');if(s)s.remove()}
+document.getElementById('more').onclick=()=>{
+  const w=sheet('更多',`<button class="menu-item" id="m-refresh">刷新数据</button>
+  <button class="menu-item" id="m-settings">通知设置</button>
+  <div class="muted" style="padding:14px 2px">运行中 · 电报已连接 · 上次预测 14:10</div>`);
+  w.querySelector('#m-refresh').onclick=()=>{closeSheet();alert('已刷新（原型演示）')};
+  w.querySelector('#m-settings').onclick=()=>{
+    sheet('通知设置',['电报通知','邮件通知','整点汇报'].map((l,i)=>`
+     <div class="row"><div class="grow">${l}</div>
+     <label class="switch"><input type="checkbox" ${i<2?'checked':''}><i></i></label></div>`).join(''));
+  };
+};
+let y0=null;
+addEventListener('touchstart',e=>{if(scrollY===0)y0=e.touches[0].clientY},{passive:true});
+addEventListener('touchend',e=>{if(y0!==null&&e.changedTouches[0].clientY-y0>80)alert('下拉刷新（原型演示）');y0=null},{passive:true});
+</script></body></html>
