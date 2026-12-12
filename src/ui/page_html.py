@@ -11,7 +11,7 @@ from __future__ import annotations
 from pathlib import Path
 
 DESIGN_TOKENS = {
-    # 数值按智空脚本 1（assets/fc-theme.css，TradingView 手机版方向）落地；
+    # 数值按智空脚本 1（design/fc-theme.css，TradingView 手机版方向）落地；
     # 旧名（fg/mu/bd/down/sh）保留为同值别名供既有组件引用，新名（ink/line/paper/accent/shadow）并存。
     "light": {"bg": "#f7f7f5", "card": "#ffffff", "fg": "#131722", "mu": "#6a6d78", "bd": "#e6e7ea",
               "up": "#089981", "dn": "#f23645", "ac": "#c98a2d", "tag": "#f0f3fa",
@@ -60,9 +60,9 @@ def _build_page() -> str:
     for k in ("up", "dn", "acc", "btc", "eth"):
         page = page.replace(f"__JS_{k.upper()}__", js[k])
     page = page.replace("__JS_PALETTE__", "[" + ",".join(repr(c) for c in js["palette"]) + "]")
-    # 智空脚本 2（assets/fc-ui.js）内联进页面：···菜单/设置面板/下拉刷新真身文件，改脚本即改页面
+    # 智空脚本 2（design/fc-ui.js）内联进页面：···菜单/设置面板/下拉刷新真身文件，改脚本即改页面
     try:
-        _fcui = (Path(__file__).resolve().parents[2] / "assets" / "fc-ui.js").read_text(encoding="utf-8")
+        _fcui = (Path(__file__).resolve().parents[2] / "design" / "fc-ui.js").read_text(encoding="utf-8")
     except OSError:
         _fcui = ""
     page = page.replace("__FCUI_JS__", _fcui)

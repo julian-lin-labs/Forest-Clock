@@ -38,9 +38,9 @@ def test_tokens_single_source_no_stray_hex():
     stripped = re.sub(r":root\{[^}]*\}", ":root{}", page)
     allowed = {ph.DESIGN_TOKENS["light"]["brand"]} | set(ph.DESIGN_TOKENS["js"]["palette"]) | {
         ph.DESIGN_TOKENS["js"][k] for k in ("up", "dn", "acc", "btc", "eth")}
-    # 智空两脚本真身文件（assets/fc-ui.js 内嵌样式、fc-theme.css）内的色值同样视为单一真身来源
+    # 智空两脚本真身文件（design/fc-ui.js 内嵌样式、fc-theme.css）内的色值同样视为单一真身来源
     for _f in ("fc-ui.js", "fc-theme.css"):
-        allowed |= {c.lower() for c in re.findall(r"#[0-9a-fA-F]{6}\b", (ROOT / "assets" / _f).read_text(encoding="utf-8"))}
+        allowed |= {c.lower() for c in re.findall(r"#[0-9a-fA-F]{6}\b", (ROOT / "design" / _f).read_text(encoding="utf-8"))}
     stray = {c.lower() for c in re.findall(r"#[0-9a-fA-F]{6}\b", stripped)} - {c.lower() for c in allowed}
     assert not stray, f"非 tokens 注入的硬编码色值: {sorted(stray)}"
     assert "__JS_" not in page and "__TOKENS_CSS__" not in page and "__THEME_COLOR__" not in page
@@ -75,8 +75,8 @@ def test_svg_nav_icons_no_emoji():
 
 
 def test_tokens_match_fc_theme_file():
-    """assets/fc-theme.css（智空脚本 1 入仓真身）与 DESIGN_TOKENS 浅色值一致（子集校验）。"""
-    css = (ROOT / "assets" / "fc-theme.css").read_text(encoding="utf-8")
+    """design/fc-theme.css（智空脚本 1 入仓真身）与 DESIGN_TOKENS 浅色值一致（子集校验）。"""
+    css = (ROOT / "design" / "fc-theme.css").read_text(encoding="utf-8")
     root_block = re.search(r":root\{(.*?)\}", css, re.S).group(1)
     file_vars = dict(re.findall(r"--([\w-]+):\s*([^;]+);", root_block))
     lt = ph.DESIGN_TOKENS["light"]
@@ -85,7 +85,7 @@ def test_tokens_match_fc_theme_file():
               "down": lt["down"], "r-card": ph.DESIGN_TOKENS["radius"]["r-card"]}
     for k, v in expect.items():
         assert (file_vars.get(k) or "").strip() == v.strip(), (k, file_vars.get(k), v)
-    assert "window.FCUI" in (ROOT / "assets" / "fc-ui.js").read_text(encoding="utf-8")
+    assert "window.FCUI" in (ROOT / "design" / "fc-ui.js").read_text(encoding="utf-8")
     assert "window.FCUI" in ph.PAGE  # 页面内联真身文件
 
 

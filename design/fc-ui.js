@@ -32,7 +32,7 @@ window.FCUI = (() => {
       const p = sheet('更多', `
         <button class="fc-menu-item" id="fc-m-refresh">刷新数据</button>
         <button class="fc-menu-item" id="fc-m-settings">通知设置</button>
-        <div style="padding:14px 2px;color:var(--ink-2);font-size:14px">${statusHTML}</div>`);
+        <div style="padding:14px 2px;color:var(--ink-2);font-size:14px">${typeof statusHTML === 'function' ? statusHTML() : statusHTML}</div>`);
       $('#fc-m-refresh', p).onclick = () => { closeSheet(); onRefresh && onRefresh(); };
       $('#fc-m-settings', p).onclick = () => openSettings(settings);
     };
@@ -64,5 +64,5 @@ window.FCUI = (() => {
       y0 = null;
     }, {passive:true});
   }
-  return { init, sheet, closeSheet };
+  return { init, sheet, closeSheet, openSettings };
 })();
