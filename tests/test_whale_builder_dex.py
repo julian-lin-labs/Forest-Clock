@@ -49,6 +49,44 @@ def test_fetch_state_xyz_failure_degrades_to_main_only(monkeypatch):
     assert [p["coin"] for p in st["positions"]] == ["BTC"]
     assert st["account_value"] == pytest.approx(1000)
     assert st["xyz_account_value"] == 0.0
+    assert st["xyz_degraded"] is True
+
+
+def test_fetch_state_xyz_failure_carries_previous_xyz_positions(monkeypatch):
+    """xyz 查询失败时沿用上一快照的 xyz 仓位，不得让检测器误判平仓。"""
+    def fake_post(body):
+        if body.get("dex") == "xyz":
+            raise RuntimeError("dex down")
+        return _state("BTC", -200, 50742.6, 1000, 100)
+
+    monkeypatch.setattr(whale_mod, "_post", fake_post)
+    w = HyperliquidWhale(address="0x1", label="巨鲸1号")
+    w.snapshot = {"ok": True, "positions": [
+        {"coin": "xyz:XYZ100", "szi": -1000.0, "side": "空", "entry_px": 26304.64,
+         "leverage": 20, "leverage_type": "cross", "upnl": 100.0, "liq_px": None,
+         "notional": 26304640.0}], "ts": 0}
+    st = w._fetch_state()
+    coins = [p["coin"] for p in st["positions"]]
+    assert coins == ["BTC", "xyz:XYZ100"]
+    assert st["xyz_degraded"] is True
+
+
+def test_absent_position_needs_two_ticks_to_confirm_close():
+    """仓位从列表消失首轮不报平仓（防接口抖动），连续两轮缺失才确认。"""
+    w = HyperliquidWhale(address="0x1", label="巨鲸1号")
+    w._prev_positions = {"xyz:XYZ100": -1000.0, "BTC": -200.0}
+    btc = {"coin": "BTC", "szi": -200.0, "side": "空", "entry_px": 50742.6,
+           "leverage": 40, "leverage_type": "cross", "upnl": 0.0, "liq_px": None, "notional": 10148520.0}
+    positions1 = [dict(btc)]
+    events1 = w._detect_change(positions1, [])
+    assert [e for e in events1 if e["kind"] == "平仓"] == []
+    # _tick 随后用含 stub 的列表刷新 _prev
+    w._prev_positions = {p["coin"]: p["szi"] for p in positions1}
+    assert "xyz:XYZ100" in w._prev_positions
+    positions2 = [dict(btc)]
+    events2 = w._detect_change(positions2, [])
+    closes = [e for e in events2 if e["kind"] == "平仓" and e["coin"] == "xyz:XYZ100"]
+    assert len(closes) == 1
 
 
 def _tick_whale(monkeypatch, joined):

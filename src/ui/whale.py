@@ -65,6 +65,7 @@ class HyperliquidWhale:
         self.last_change: dict = {}        # coin -> 最近变动信息
         self._prev_positions: dict[str, float] = {}   # coin -> szi（上次快照，用于对比）
         self._primed = False               # 首轮只登记不推送（避免重启后把既有持仓误报为「新开仓」）
+        self._absent_streak: dict[str, int] = {}  # 仓位从列表消失的连续轮次（≥2 才确认平仓，防接口抖动误报）
         self._xyz_baseline_adjusted = bool(xyz_baseline_adjusted)
         self._health_cb = health_cb        # 可选健康上报回调 (key, ok, err)
 
@@ -138,10 +139,17 @@ class HyperliquidWhale:
             xyz_account_value = xd["account_value"]
             account_value += xd["account_value"]
             margin_used += xd["margin_used"]
+            xyz_degraded = False
         except Exception:
-            pass
+            # xyz 查询失败不得把已有 xyz 仓位当成清仓：沿用上一快照的 xyz 仓位占位（标 xyz_degraded），
+            # 避免 _detect_change 误报平仓（11:47 XYZ100 误报平仓即此因）。
+            carried = [dict(p) for p in (self.snapshot.get("positions") or [])
+                       if str(p.get("coin") or "").startswith("xyz:")]
+            positions += carried
+            xyz_degraded = True
         return {"ok": True, "account_value": account_value,
                 "margin_used": margin_used, "xyz_account_value": xyz_account_value,
+                "xyz_degraded": xyz_degraded,
                 "positions": positions, "ts": time.time()}
 
     def _fetch_fills(self) -> list[dict]:
@@ -182,6 +190,7 @@ class HyperliquidWhale:
         cur = {p["coin"]: p for p in positions}
         events = []
         for coin, p in cur.items():
+            self._absent_streak.pop(coin, None)
             prev = self._prev_positions.get(coin, 0.0)
             delta = p["szi"] - prev
             if abs(delta) * p["entry_px"] < self.move_threshold_usd:
@@ -207,6 +216,16 @@ class HyperliquidWhale:
                            "delta_usd": abs(delta) * entry_px, "ts": time.time()})
         for coin, prev in self._prev_positions.items():
             if coin not in cur and prev != 0:
+                streak = self._absent_streak.get(coin, 0) + 1
+                self._absent_streak[coin] = streak
+                if streak < 2:
+                    # 从列表消失首轮：疑似接口抖动（xyz dex 空返回等），注入上一仓位 stub 保持
+                    # _prev 与快照，下一轮仍缺失才确认平仓（延迟一轮 20s，换取不误报）。
+                    positions.append({"coin": coin, "szi": prev, "side": "多" if prev > 0 else "空",
+                                      "entry_px": 0.0, "leverage": None, "leverage_type": "",
+                                      "upnl": 0.0, "liq_px": None, "notional": 0.0})
+                    continue
+                self._absent_streak.pop(coin, None)
                 info = self._open_time_for(fills, coin, "多" if cur.get(coin, {}).get("side") == "空" else "空") if coin in cur else None
                 close_px = info["avg_px"] if (info and info.get("open_sz", 0) > 0) else 0.0
                 events.append({"kind": "平仓", "coin": coin, "side": "-", "label": self.label,
