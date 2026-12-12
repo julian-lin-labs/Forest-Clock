@@ -69,7 +69,7 @@ def test_cycle_failure_streak_alerts_once(tmp_path):
         e._cycle_once()
     m = e._own_metrics()
     assert m["collect_err"] == 6 and m["collect_streak"] == 6
-    alerts = [t for t in e.notify.sent if "自身健康告警" in t]
+    alerts = [t for t in e.notify.sent if "数据出问题了" in t]  # fc_digest.format_alert(system) 文案
     assert len(alerts) == 1  # 24h 去重：只告警一次
     snap = e.own_health_snapshot()
     assert any(d["id"] == "collect_streak" for d in snap["degraded"])
@@ -100,7 +100,7 @@ def _digest_engine(tmp_path):
 
 def test_digest_health_line_only_when_degraded(tmp_path):
     e = _digest_engine(tmp_path)
-    assert "自身健康异常" not in e.digest()  # 正常不刷屏
+    assert "数据异常" not in e.digest()  # 正常不刷屏（第三版模板：情况板块）
     e._own_metrics()["collect_streak"] = 6
     out = e.digest()
-    assert "自身健康异常" in out and "采集连续失败 6 轮" in out
+    assert "数据异常：采集连续失败 6 轮" in out

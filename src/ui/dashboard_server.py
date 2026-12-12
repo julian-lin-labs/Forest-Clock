@@ -56,6 +56,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 # src/ 加入路径：market_client 的 `from ingest.binance_client import ...` 需要它（systemd 无 PYTHONPATH）
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from whale import HyperliquidWhale, WhaleWatchlist, MOVE_THRESHOLD_USD, format_event  # noqa: E402
+from fc_digest import format_alert as fc_format_alert, format_hourly as fc_format_hourly, format_whale_change as fc_format_whale_change  # noqa: E402
+from fc_whale_history import WhaleHistory  # noqa: E402
 from chainwatch import ChainWatch, format_chain_event  # noqa: E402
 from market_client import HOSTS, YRANGES, BinanceClient, Yahoo, clip, log  # noqa: E402
 from notifier import DND_START_H, DND_START_M, DND_END_H, DND_END_M, WEIXIN_TARGET, EMAIL_HOST, EMAIL_PORT, EMAIL_USER, EMAIL_PASS, EMAIL_TO, EMAIL_FROM_NAME, TG_FILE, tg_call, Notifier, setup_telegram, ENS_ETA  # noqa: E402
@@ -782,6 +784,7 @@ class Engine:
         self.pos = {k: new_pos(k) for k in KEYS}
         self.pred: dict = {}
         self.prices: dict = {}
+        self._whale_hist_backfill()
         self.hist5: dict = {}
         self.histd: dict = {}
         self.stock_q: dict = {}
@@ -1165,7 +1168,7 @@ class Engine:
             if now - m["health_alerted_at"].get(d["id"], 0) < 24 * 3600:
                 continue
             m["health_alerted_at"][d["id"]] = now
-            text = f"⚠ Forest Clock 自身健康告警：{d['text']}"
+            text = fc_format_alert("system", "数据出问题了", [d['text'], "其他数据正常"])
             try:
                 if hasattr(self, "notify"):
                     self.notify.send(text, email=False)
@@ -1641,8 +1644,17 @@ class Engine:
             self.sethealth("digest", False, f"{type(e).__name__}: {str(e)[:80]}")
             log(f"整点推送异常：{type(e).__name__}: {str(e)[:80]}")
 
-    def digest(self) -> str:
-        zh = DIGEST_LANG != "en"
+    def digest(self, zh=None) -> str:
+        if zh is None:
+            zh = DIGEST_LANG != "en"
+        if zh:
+            try:
+                return self._fc_hourly_text()
+            except Exception as e:
+                log(f"fc 整点汇报失败，回退旧模板：{type(e).__name__}: {str(e)[:80]}")
+        return self._digest_legacy(zh)
+
+    def _digest_legacy(self, zh: bool) -> str:
         T = {
             "price": "💰 现价" if zh else "💰 Price",
             "alert_hdr": "🚨 异动与突发新闻" if zh else "🚨 Alerts & Breaking News",
@@ -1786,9 +1798,288 @@ class Engine:
                     lines.append(f"• {code}: ${price:,.2f}（24h {chg:+.2f}%）")
             return "\n".join(lines)
 
+
+    _FC_KIND = {"新开仓": "open", "加仓": "add", "减仓": "reduce", "平仓": "close", "方向反转": "reverse"}
+    _FC_COIN = {"BTC": "比特币", "ETH": "以太坊"}
+
+    def _whale_history(self):
+        """巨鲸历史台账（design/impl/fc_whale_history.py 接入）。无 dir 的桩引擎返回 None。"""
+        h = getattr(self, "_whale_hist_obj", None)
+        if h is None:
+            d = getattr(self, "dir", None)
+            if not d:
+                return None
+            h = self._whale_hist_obj = WhaleHistory(str(Path(d) / "whale_history.db"))
+        return h
+
+    def _whale_hist_backfill(self):
+        """回填现有五只巨鲸档案（join 时间取关注配置 joined_at）并落首个快照。"""
+        try:
+            hist = self._whale_history()
+            if hist is None:
+                return
+            for item in self.watchlist.list():
+                addr = item.get("address")
+                if not addr:
+                    continue
+                row = hist.db.execute("SELECT 1 FROM whale_profile WHERE address=?", (addr,)).fetchone()
+                if not row:
+                    hist.join(addr, item.get("label") or addr, item.get("move_threshold_usd"),
+                              ts=int(item.get("joined_at") or time.time()))
+                try:
+                    snap = self.watchlist.get(addr).get_snapshot()
+                except Exception:
+                    snap = {}
+                if snap.get("ok") and snap.get("account_value") is not None:
+                    hist.snapshot(addr, snap.get("account_value"),
+                                  sum(p.get("upnl") or 0 for p in snap.get("positions", [])),
+                                  snap.get("margin_used"), ts=int(time.time() // 3600 * 3600))
+        except Exception:
+            pass
+
+    def _hist_record_event(self, event, addr):
+        """仓位事件进台账流水（门控只管推送，不管记账）。"""
+        try:
+            hist = self._whale_history()
+            kind = self._FC_KIND.get(event.get("kind") or "")
+            if hist is None or not kind or not addr:
+                return
+            if event.get("side") in ("多", "空"):
+                side = "long" if event["side"] == "多" else "short"
+            else:
+                side = "long" if float(event.get("prev_szi") or 0) > 0 else "short"
+            est = False
+            price = event.get("entry_px")
+            realized = None
+            if kind in ("close", "reduce"):
+                price = event.get("close_px") or event.get("prev_entry_px") or price
+                realized = event.get("pnl_est")
+                est = event.get("pnl_basis") not in ("fills_close",)
+            hist.record_event(addr, kind, event.get("coin") or "", side,
+                              abs(float(event.get("delta_szi") or 0)), price,
+                              estimated=est, realized_pnl=realized,
+                              note=f"事件后仓位 {event.get('szi')}", ts=int(event.get("ts") or time.time()))
+        except Exception:
+            pass
+
+    def _fc_whale_text(self, event, w):
+        """用 fc_digest.format_whale_change 组装巨鲸变动汇报；动词无映射返回 None 走旧路径。"""
+        kind = self._FC_KIND.get(event.get("kind") or "")
+        if not kind:
+            return None
+        coin = event.get("coin") or ""
+        coin_cn = self._FC_COIN.get(coin, coin)
+        if event.get("side") in ("多", "空"):
+            side = "long" if event["side"] == "多" else "short"
+        else:
+            side = "long" if float(event.get("prev_szi") or 0) > 0 else "short"
+        positions = []
+        snap_pos = {}
+        if w is not None:
+            try:
+                positions = w.get_snapshot().get("positions", []) or []
+            except Exception:
+                positions = []
+            snap_pos = next((pp for pp in positions if pp.get("coin") == coin), {})
+        e2 = {"whale": event.get("label") or "巨鲸", "kind": kind, "coin": coin_cn, "side": side,
+              "qty": abs(float(event.get("delta_szi") or 0)), "notional": event.get("delta_usd"),
+              "entry_px": None, "entry_time": None, "exit_px": None,
+              "realized_pnl": None, "floating_pnl": None, "estimated": False, "now": None}
+        tstr = time.strftime("%m月%d日 %H:%M", time.localtime(event.get("ts") or time.time()))
+        if kind in ("close", "reduce"):
+            e2["entry_px"] = event.get("prev_entry_px")
+            e2["exit_px"] = event.get("close_px")
+            e2["realized_pnl"] = event.get("pnl_est")
+            e2["estimated"] = event.get("pnl_basis") not in ("fills_close",)
+        elif kind == "reverse":
+            e2["entry_px"] = snap_pos.get("open_avg_px") or snap_pos.get("entry_px")
+            e2["entry_time"] = tstr
+            e2["realized_pnl"] = event.get("pnl_est")
+            e2["estimated"] = event.get("pnl_basis") not in ("fills_close",)
+        else:
+            e2["entry_px"] = event.get("entry_px") or snap_pos.get("open_avg_px") or snap_pos.get("entry_px")
+            e2["entry_time"] = tstr
+            e2["floating_pnl"] = event.get("upnl")
+        if kind == "add":
+            cnt = 0
+            hist = self._whale_history()
+            if hist is not None and event.get("address"):
+                try:
+                    cnt = hist.db.execute("SELECT COUNT(*) FROM whale_event WHERE address=? AND coin=? AND kind='add'",
+                                          (event["address"], coin)).fetchone()[0]
+                except Exception:
+                    cnt = 0
+            e2["add_count"] = cnt + 1
+            e2["total_qty"] = abs(float(event.get("szi") or 0))
+            e2["avg_px"] = snap_pos.get("open_avg_px") or snap_pos.get("entry_px") or e2["entry_px"]
+        if positions:
+            top = "、".join(f"{self._FC_COIN.get(pp.get('coin', ''), pp.get('coin', ''))}{'做多' if pp.get('side') == '多' else '做空'}单"
+                            for pp in sorted(positions, key=lambda x: -(x.get("notional") or 0))[:2])
+            e2["now"] = f"还持有：{top}" + (f"等 {len(positions)} 条仓位" if len(positions) > 2 else f"共 {len(positions)} 条仓位")
+        else:
+            e2["now"] = "已无持仓"
+        return fc_format_whale_change(e2)
+
+    def _fc_hourly_text(self):
+        """整点汇报（第三版模板）：喂真实数据给 fc_digest.format_hourly，并落巨鲸小时快照。"""
+        import math as _m
+        with self.lock:
+            prices = dict(self.prices)
+            pred = dict(getattr(self, "pred", {}) or {})
+            hist5 = {k: list(v) for k, v in (getattr(self, "hist5", {}) or {}).items()}
+            stock_q = dict(getattr(self, "stock_q", {}) or {})
+        now = time.time()
+        coin_cn_map = self._FC_COIN
+        assets = []
+        for sym in SYMBOLS:
+            p = prices.get(sym) or {}
+            price = p.get("price")
+            if price is None:
+                continue
+            hour_pct = hour_from = None
+            target = now * 1000 - 3600_000
+            cand = None
+            for b in hist5.get(sym) or []:
+                if b and b[0] <= target:
+                    cand = b
+                else:
+                    break
+            if cand and cand[4]:
+                hour_from = float(cand[4])
+                hour_pct = (price / hour_from - 1) * 100
+            grid = 1000 if price >= 10000 else 100
+            above = _m.ceil(price / grid) * grid
+            below = _m.floor(price / grid) * grid
+            levels = [f"上方 {above:,.0f}（差 {(above / price - 1) * 100:.1f}%）",
+                      f"下方 {below:,.0f}（差 {(1 - below / price) * 100:.1f}%）"]
+            assets.append({"name": coin_cn_map.get(NAMES.get(sym, ""), NAMES.get(sym, sym.replace("USDT", ""))),
+                           "price": price, "day_pct": p.get("chg_pct"),
+                           "hour_pct": hour_pct, "hour_from": hour_from, "levels": levels})
+        parts = []
+        counts = {}
+        try:
+            import sqlite3 as _sq
+            db = _sq.connect(str(Path(self.dir) / "history.db"))
+            counts = {t: c for t, c in db.execute("SELECT type, COUNT(*) FROM alert_events WHERE ts>? GROUP BY type", (now - 3600,)).fetchall()}
+            db.close()
+        except Exception:
+            counts = {}
+        if counts.get("fast_move") or counts.get("dip"):
+            parts.append("过去 1 小时有急涨急跌。")
+        if counts.get("news"):
+            parts.append("有重要快讯。")
+        if counts.get("whale"):
+            parts.append(f"巨鲸有 {counts['whale']} 次异动。")
+        _cline = self._chain_digest_line(True) if hasattr(self, "chain") else None
+        if _cline:
+            parts.append(_cline.replace("• 🔗 ", ""))
+        try:
+            deg = self.own_health_snapshot().get("degraded") or []
+        except Exception:
+            deg = []
+        if deg:
+            parts.append("数据异常：" + "；".join(d.get("text", "") for d in deg) + "。")
+        situation = " ".join(parts) or "盘面平稳，没有急涨急跌，也没有重大新闻。"
+
+        def _outlook_line(key):
+            v = pred.get(key) or {}
+            d = v.get("dir") or 0
+            word = "偏向看多" if d > 0 else "偏向看空" if d < 0 else "先观望"
+            hits = v.get("calib_hit")
+            if hits is None:
+                return f"{word}，把握不大"
+            return f"{word}，把握不大（过去十次大约对{max(0, min(10, round(hits * 10)))}次，跟抛硬币差不多）"
+
+        first_short = NAMES.get(SYMBOLS[0], "BTC") if SYMBOLS else "BTC"
+        cur_dirs = {sk: (pred.get(sk) or {}).get("dir") or 0
+                    for sk in ("BTC_short", "ETH_short", "BTC_long", "ETH_long")}
+        outlook = {"hour": _outlook_line(first_short + "_short"), "long": "方向看不准，只能当参考"}
+        prev_dirs = getattr(self, "_prev_pred_dirs", {}) or {}
+        change = None
+        for sk, lbl in ((first_short + "_short", "1 小时"), (first_short + "_long", "15 天")):
+            if prev_dirs and cur_dirs.get(sk) != prev_dirs.get(sk):
+                a = "看多" if (prev_dirs.get(sk) or 0) > 0 else "看空" if (prev_dirs.get(sk) or 0) < 0 else "观望"
+                b = "看多" if cur_dirs.get(sk, 0) > 0 else "看空" if cur_dirs.get(sk, 0) < 0 else "观望"
+                change = f"{lbl}判断从{a}转{b}"
+                break
+        if change:
+            outlook["change"] = change
+        outlook["advice"] = "轻仓观望，别追单"
+        account = None
+        try:
+            W = (self.my_accounts().get("wallet") or {})
+            if W.get("pnl") is not None:
+                account = {"pnl": W["pnl"], "pnl_prev": getattr(self, "_pnl_prev_hour", None),
+                           "warn": self._risk_note(True)}
+        except Exception:
+            account = None
+        whales = []
+        hist = self._whale_history()
+        for item in (self.watchlist.list() if hasattr(self, "watchlist") else []):
+            addr = item.get("address") or ""
+            label = item.get("label") or addr
+            snap = {}
+            try:
+                snap = self.watchlist.get(addr).get_snapshot()
+            except Exception:
+                snap = {}
+            positions = snap.get("positions", []) or []
+            pnl_sum = sum(pp.get("upnl") or 0 for pp in positions)
+            pnl_prev = None
+            action = None
+            if hist is not None:
+                try:
+                    r = hist.db.execute("SELECT floating_pnl FROM whale_snapshot WHERE address=? ORDER BY ts DESC LIMIT 1", (addr,)).fetchone()
+                    pnl_prev = r[0] if r else None
+                    ev = hist.db.execute("SELECT kind, coin, side FROM whale_event WHERE address=? AND ts>? ORDER BY ts DESC LIMIT 1", (addr, now - 3600)).fetchone()
+                    if ev:
+                        vb = {"open": "开仓了", "add": "加仓了", "reduce": "减仓了", "close": "平仓了", "reverse": "反转了"}.get(ev[0], "")
+                        action = f"{vb}{coin_cn_map.get(ev[1] or '', ev[1] or '')}" + (f"{'做多' if ev[2] == 'long' else '做空'}单" if ev[0] != "reverse" else "仓位")
+                except Exception:
+                    pass
+            if not positions:
+                whales.append({"name": label, "positions": [], "summary": "", "pnl": None, "pnl_prev": None, "action": action})
+            else:
+                if len(positions) == 1:
+                    p0 = positions[0]
+                    summary = f"持仓{'做多' if p0.get('side') == '多' else '做空'}{coin_cn_map.get(p0.get('coin', ''), p0.get('coin', ''))}"
+                else:
+                    summary = f"{len(positions)} 条仓位"
+                whales.append({"name": label, "positions": positions, "summary": summary,
+                               "pnl": pnl_sum, "pnl_prev": pnl_prev, "action": action})
+            if hist is not None and snap.get("ok") and snap.get("account_value") is not None:
+                try:
+                    hist.snapshot(addr, snap.get("account_value"), pnl_sum, snap.get("margin_used"),
+                                  ts=int(now // 3600 * 3600))
+                except Exception:
+                    pass
+        stocks = None
+        sq = [(s2, q.get("chg_pct")) for s2, q in stock_q.items() if q.get("chg_pct") is not None]
+        if sq:
+            best = max(sq, key=lambda x: x[1])
+            worst = min(sq, key=lambda x: x[1])
+            stocks = {"best": f"{best[0]} {best[1]:+.1f}%", "worst": f"{worst[0]} {worst[1]:+.1f}%"}
+        analysis = None
+        if assets:
+            a0 = assets[0]
+            analysis = f"今天整体{'在涨' if (a0.get('day_pct') or 0) >= 0 else '在跌'}，短线{'偏强' if cur_dirs.get(first_short + '_short', 0) > 0 else '偏弱' if cur_dirs.get(first_short + '_short', 0) < 0 else '没方向'}。"
+        data = {"time": time.strftime("%m月%d日 %H:%M", time.localtime(now)), "assets": assets,
+                "analysis": analysis, "situation": situation, "outlook": outlook,
+                "account": account, "whales": whales, "stocks": stocks}
+        text = fc_format_hourly(data)
+        self._prev_pred_dirs = cur_dirs
+        if account is not None:
+            self._pnl_prev_hour = account["pnl"]
+        return text
+
     def _on_whale_event(self, event: dict) -> None:
         """巨鲸异动：根据地址配置决定是否发电报/邮件；邮件在免打扰时段全静默。"""
-        text = format_event(event)
+        self._hist_record_event(event, event.get("address", ""))
+        try:
+            _w0 = self.watchlist.get(event.get("address", "")) if hasattr(self, "watchlist") and event.get("address") else None
+            text = self._fc_whale_text(event, _w0) or format_event(event)
+        except Exception:
+            text = format_event(event)
         addr = event.get("address", "")
         w = self.watchlist.get(addr) if hasattr(self, "watchlist") else None
         send_tg = w.notify_tg if w else True
@@ -1826,7 +2117,16 @@ class Engine:
 
     def _on_chain_event(self, event: dict) -> None:
         """链上变动（噪音1）：营业时段发邮件 + 电报；夜间邮件静默。"""
-        text = format_chain_event(event, DIGEST_LANG != "en")
+        try:
+            _usd = abs(float(event.get("usd_at") or 0))
+            _asset = self._FC_COIN.get(event.get("asset") or "", event.get("asset") or "")
+            _amt = event.get("amount")
+            _usd_s = f"{_usd / 10000:,.0f} 万美元" if _usd >= 10000 else f"{_usd:,.0f} 美元"
+            _rows = [f"{event.get('label') or '巨鲸地址'}{'转出' if event.get('dir') == 'out' else '转入'} {_amt} 个{_asset}（约 {_usd_s}）",
+                     "去向未知；如果进交易所，可能准备卖出" if event.get("dir") == "out" else "来源未知；留意后续是否进交易所"]
+            text = fc_format_alert("chain", "大额转账", _rows)
+        except Exception:
+            text = format_chain_event(event, DIGEST_LANG != "en")
         ckey = f"chain:{event.get('label','')}:{event.get('addr','')}"
         cusd = abs(float(event.get("usd_at") or 0))
         ccrit = cusd >= CHAIN_PUSH_MIN_USD
@@ -2273,6 +2573,19 @@ class Engine:
                 preds[k] = base
             status_with_health = dict(self.status)
             status_with_health["health"] = {k: self._health_status_for(k, v) for k, v in self.status["health"].items()}
+            ws = self.watchlist.all_snapshots()
+            try:  # 台账小时快照：整点桶落盘（同小时覆盖，曲线不依赖整点汇报到达）
+                _hist = self._whale_history()
+                if _hist is not None:
+                    _hb = int(time.time() // 3600 * 3600)
+                    for _a in self.watchlist.list():
+                        _sn = ws.get(_a.get("address") or "", {})
+                        if _sn.get("ok") and _sn.get("account_value") is not None:
+                            _hist.snapshot(_a["address"], _sn.get("account_value"),
+                                           sum(pp.get("upnl") or 0 for pp in _sn.get("positions", [])),
+                                           _sn.get("margin_used"), ts=_hb)
+            except Exception:
+                pass
             return clean({
                 "ts": time.time(), "status": status_with_health, "prices": prices, "positions": positions, "preds": preds,
                 "news": {"items": self.news.items[:30], "stock_items": self.news.stock_items[:30],
@@ -2280,7 +2593,7 @@ class Engine:
                 "stocks": {"list": self.stock_list(), "q": self.stock_q}, "telegram": self.notify.status(),
                 "myacct": self.my_accounts(),
                 "whale": {"addrs": self.watchlist.list(),
-                          "snaps": self.watchlist.all_snapshots(),
+                          "snaps": ws,
                           "pnl": self.watchlist.pnl()},
                 "chain": {"recent": self.chain.recent(30), "pnl": self.chain.pnl_summary()},
                 "config": {"strict": STRICT, "cost_rt": COST_RT, "capital": CAPITAL, "edge_min": EDGE_MIN,
@@ -2852,11 +3165,26 @@ class Handler(BaseHTTPRequestHandler):
                                            notify_tg=notify_tg, notify_email=notify_email, digest=digest)
                 if "error" in result:
                     return self._json(400, result)
+                try:  # 台账接采集：关注建档（重新关注接续并标注中断期）
+                    _hist = eng._whale_history()
+                    if _hist is not None:
+                        _hist.join(addr, result.get("label") or label or addr,
+                                   result.get("move_threshold_usd", threshold),
+                                   ts=int(result.get("joined_at") or time.time()))
+                except Exception:
+                    pass
                 return self._json(200, {"ok": True, "addr": result})
             if path == "/api/whale/remove":
                 eng = self.engine
                 addr = str(body.get("address", "")).strip()
                 ok = eng.watchlist.remove(addr)
+                if ok:
+                    try:  # 台账：取消关注归档（历史保留）
+                        _hist = eng._whale_history()
+                        if _hist is not None:
+                            _hist.leave(addr)
+                    except Exception:
+                        pass
                 return self._json(200, {"ok": ok})
             if path == "/api/whale/config":
                 eng = self.engine
@@ -2868,6 +3196,17 @@ class Handler(BaseHTTPRequestHandler):
                                                digest=body.get("digest"))
                 if result is None:
                     return self._json(400, {"error": "未关注该地址"})
+                if body.get("move_threshold_usd") is not None:
+                    try:  # 台账：门槛变更留痕
+                        _hist = eng._whale_history()
+                        if _hist is not None:
+                            _hist.record_event(addr, "threshold", "", "",
+                                               0, None, note=f"提醒门槛改为 {result.get('move_threshold_usd')}")
+                            _hist.db.execute("UPDATE whale_profile SET threshold=? WHERE address=?",
+                                             (result.get("move_threshold_usd"), addr))
+                            _hist.db.commit()
+                    except Exception:
+                        pass
                 return self._json(200, {"ok": True, "addr": result})
         except (ValueError, TypeError):
             self._json(400, {"error": "请求格式错误"})
@@ -2954,6 +3293,36 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, {"addrs": eng.watchlist.list(), "snaps": eng.watchlist.all_snapshots()})
             if u.path == "/api/whale/pnl":
                 return self._json(200, self.engine.watchlist.pnl())
+            if u.path == "/api/whale/history":
+                # 巨鲸历史台账（第一页两行汇总 + 查看历史详情）：档案/汇总/事件/快照/按币种与按月拆分
+                eng = self.engine
+                addr = q.get("addr", "")
+                hist = eng._whale_history() if hasattr(eng, "_whale_history") else None
+                if hist is None or not addr:
+                    return self._json(200, {"ok": False, "error": "台账不可用"})
+                try:
+                    prof = hist.db.execute("SELECT label, joined_at, left_at, threshold FROM whale_profile WHERE address=?", (addr,)).fetchone()
+                    summ = hist.summary(addr)
+                    best, worst = summ.get("best"), summ.get("worst")
+                    evs = hist.db.execute("SELECT ts, kind, coin, side, qty, price, estimated, realized_pnl, note FROM whale_event WHERE address=? ORDER BY ts DESC LIMIT 30", (addr,)).fetchall()
+                    snaps = hist.db.execute("SELECT ts, account_value, floating_pnl FROM whale_snapshot WHERE address=? ORDER BY ts ASC LIMIT 96", (addr,)).fetchall()
+                    by_coin = hist.db.execute("SELECT coin, side, COALESCE(SUM(realized_pnl),0) FROM whale_event WHERE address=? AND realized_pnl IS NOT NULL GROUP BY coin, side ORDER BY 3 DESC", (addr,)).fetchall()
+                    monthly = hist.db.execute("SELECT strftime('%Y-%m', ts, 'unixepoch', 'localtime') AS m, COALESCE(SUM(realized_pnl),0) FROM whale_event WHERE address=? AND realized_pnl IS NOT NULL GROUP BY m ORDER BY m", (addr,)).fetchall()
+                    return self._json(200, {
+                        "ok": True,
+                        "profile": {"label": prof[0] if prof else None, "joined_at": prof[1] if prof else None,
+                                    "left_at": prof[2] if prof else None, "threshold": prof[3] if prof else None},
+                        "summary": {"total_pnl": summ["total_pnl"], "realized": summ["realized"], "floating": summ["floating"],
+                                    "closes": summ["closes"], "win_rate": summ["win_rate"],
+                                    "best": {"coin": best[0], "pnl": best[1], "ts": best[2]} if best else None,
+                                    "worst": {"coin": worst[0], "pnl": worst[1], "ts": worst[2]} if worst else None},
+                        "events": [{"ts": e[0], "kind": e[1], "coin": e[2], "side": e[3], "qty": e[4], "price": e[5],
+                                    "estimated": bool(e[6]), "realized_pnl": e[7], "note": e[8]} for e in evs],
+                        "snapshots": [{"ts": s2[0], "account_value": s2[1], "floating_pnl": s2[2]} for s2 in snaps],
+                        "by_coin": [{"coin": b[0], "side": b[1], "pnl": b[2]} for b in by_coin],
+                        "monthly": [{"month": m2[0], "pnl": m2[1]} for m2 in monthly]})
+                except Exception as e:
+                    return self._json(200, {"ok": False, "error": str(e)[:120]})
             if u.path == "/api/chain":
                 return self._json(200, {"recent": eng.chain.recent(50), "pnl": eng.chain.pnl_summary()})
             if u.path == "/api/klines":

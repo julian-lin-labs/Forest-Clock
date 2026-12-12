@@ -275,7 +275,7 @@ class HyperliquidWhale:
                     pnl_est = round((close_px - prev_entry) * abs(prev) * (1 if prev > 0 else -1), 2)
             events.append({"kind": kind, "coin": coin, "side": p["side"], "label": self.label,
                            "szi": p["szi"], "prev_szi": prev, "delta_szi": delta,
-                           "entry_px": entry_px, "close_px": close_px, "pnl_est": pnl_est,
+                           "entry_px": entry_px, "prev_entry_px": prev_entry, "close_px": close_px, "pnl_est": pnl_est,
                            "pnl_basis": pnl_basis,
                            "notional": p["notional"],
                            "leverage": p.get("leverage"), "upnl": p.get("upnl", 0.0),
@@ -304,7 +304,7 @@ class HyperliquidWhale:
                 pnl_est = (round((close_px - prev_entry) * abs(prev) * (1 if prev > 0 else -1), 2)
                            if close_px is not None and prev_entry else None)
                 events.append({"kind": "平仓", "coin": coin, "side": "-", "label": self.label,
-                               "szi": 0.0, "prev_szi": prev, "delta_szi": -prev, "entry_px": close_px,
+                               "szi": 0.0, "prev_szi": prev, "delta_szi": -prev, "entry_px": close_px, "prev_entry_px": prev_entry,
                                "close_px": close_px, "pnl_est": pnl_est, "pnl_basis": pnl_basis,
                                "notional": 0.0, "delta_usd": abs(prev) * close_px if close_px else 0.0,
                                "ts": time.time()})

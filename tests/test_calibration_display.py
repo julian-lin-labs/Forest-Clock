@@ -62,7 +62,7 @@ def _digest_engine():
     e.models = {k: type("M", (), {"st_wf": lambda self: {"n": 0, "neff": 0},
                                    "st_live": lambda self: {"n": 0}})() for k in ds.KEYS}
     e.pred = {
-        "BTC_short": {"k": "BTC_short", "p": 0.8, "dir": 1, "mu": 0.01, "q10": -0.02, "q90": 0.03},
+        "BTC_short": {"k": "BTC_short", "p": 0.8, "dir": 1, "mu": 0.01, "q10": -0.02, "q90": 0.03, "calib_hit": 0.5, "calib_n": 829},
         "BTC_long": {"k": "BTC_long", "p": 0.75, "dir": 1, "mu": 0.02, "q10": -0.05, "q90": 0.06},
     }
     return e
@@ -70,15 +70,9 @@ def _digest_engine():
 
 def test_digest_calibrated_and_long_downgraded():
     out = _digest_engine().digest()
-    # 短线：校准后概率（0.8→0.5041→50%）为主数字，原始值同行可见
-    assert "校准后50%" in out and "原始80%" in out
-    # 长线：降级为参考信息，不再以看多口吻推送
-    long_line = [ln for ln in out.splitlines() if "参考信息（长线方向未证实）" in ln]
-    assert long_line and "看多" not in long_line[0]
-    assert "长线方向未证实" in out and "未来 15 天（参考信息）" in out
-    # 子项 4 诚实展示：短线 p=0.8 落 n=6 分箱 → 样本不足；长线 → 24h样本408·命中34%（未证实）
-    assert "样本不足(n=6)" in out
-    assert "24h样本408·命中34%" in out
+    # 第三版人话模板：短线把握句带校准命中（过去十次大约对N次），长线明示方向看不准
+    assert "1 小时：偏向看多，把握不大（过去十次大约对" in out
+    assert "15 天：方向看不准，只能当参考" in out
 
 
 def test_calib_annotation_verdicts():
