@@ -773,6 +773,14 @@ class Engine:
             poll_sec=CHAIN_POLL_SEC, price_fn=lambda s: float(self.bn.ticker(s)["price"]),
             health_cb=lambda k, ok, err=None: self.sethealth(k, ok, err),
         )
+        try:  # 链上追踪页面运行时新增的地址（chain_extra.json 持久化，重启接续）
+            _extra = json.loads((dirp / "chain_extra.json").read_text(encoding="utf-8"))
+            for _a, _l in (_extra.get("eth") or {}).items():
+                self.chain.eth_addrs.setdefault(_a, _l)
+            for _a, _l in (_extra.get("btc") or {}).items():
+                self.chain.btc_addrs.setdefault(_a, _l)
+        except Exception:
+            pass
         self.db = DB(dirp / "history.db")
         self._prune_alert_events_once(force=True)  # 子项 1：启动时按保留期清理告警事件历史
         self.alert_controls_store = JsonStore(dirp / "alert_controls.json", {})  # 子项 2：ack/snooze 控制状态
@@ -1241,6 +1249,9 @@ class Engine:
         """门控判定：返回 "snooze"/"ack" 表示抑制本次推送；重要事件（critical）一律绕过、不漏推。"""
         if critical:
             return None
+        _all = self._controls_get().get(self._alert_center_key("__all__", "__all__", None))
+        if _all and (_all.get("snooze_until") or 0) / 1000 > time.time():
+            return "snooze"  # 消息页「静默设置」全局静默（重要事件仍绕过）
         ent = self._controls_get().get(self._alert_center_key(atype, key, direction))
         if not ent:
             return None
@@ -3092,7 +3103,8 @@ class Handler(BaseHTTPRequestHandler):
         path = urllib.parse.urlparse(self.path).path
         if path not in ("/api/ping", "/api/watch", "/api/mypos", "/api/refresh",
                         "/api/whale/add", "/api/whale/remove", "/api/whale/config",
-                        "/api/settings/alert-type",
+                        "/api/settings/alert-type", "/api/settings/test-notify",
+                        "/api/settings/feedback", "/api/settings/snooze-all", "/api/chain/add",
                         "/api/alerts/ack", "/api/alerts/snooze", "/api/alerts/clear"):
             return self._json(405, {"error": "不支持 POST"})
         try:
@@ -3142,6 +3154,56 @@ class Handler(BaseHTTPRequestHandler):
                 _tmp.write_text(json.dumps(cur, ensure_ascii=False), encoding="utf-8")
                 _tmp.replace(spath)
                 return self._json(200, {"ok": True, "alert_types": {t: _alert_type_enabled(t, eng.dir) for t in ALERT_TYPES}})
+            if path == "/api/settings/test-notify":
+                eng = self.engine
+                try:
+                    eng.notify.send("🔧 测试通知 · 森林时钟连接正常", email=False)
+                    return self._json(200, {"ok": True})
+                except Exception as e:
+                    return self._json(200, {"ok": False, "error": str(e)[:120]})
+            if path == "/api/settings/feedback":
+                eng = self.engine
+                text = str(body.get("text", "")).strip()[:2000]
+                if not text:
+                    return self._json(400, {"error": "反馈内容不能为空"})
+                fpath = Path(eng.dir) / "feedback.txt"
+                with open(fpath, "a", encoding="utf-8") as fh:
+                    fh.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {text}\n")
+                return self._json(200, {"ok": True})
+            if path == "/api/settings/snooze-all":
+                eng = self.engine
+                mins = body.get("minutes", 0)
+                try:
+                    mins = int(mins)
+                except (TypeError, ValueError):
+                    return self._json(400, {"error": "minutes 不合法"})
+                if mins <= 0:
+                    eng.alert_clear("__all__", "__all__", None)
+                    return self._json(200, {"ok": True, "snoozed_minutes": 0})
+                ent = eng.alert_snooze("__all__", "__all__", None, mins)
+                return self._json(200, {"ok": True, "snoozed_minutes": max(1, min(mins, ALERT_SNOOZE_MAX_MIN)), "control": ent})
+            if path == "/api/chain/add":
+                eng = self.engine
+                addr = str(body.get("address", "")).strip()
+                label = str(body.get("label", "")).strip() or addr[:10] + "…"
+                if len(addr) < 8 or len(addr) > 128:
+                    return self._json(400, {"error": "地址不合法"})
+                is_eth = addr.lower().startswith("0x")
+                with eng.chain._lock:
+                    (eng.chain.eth_addrs if is_eth else eng.chain.btc_addrs)[addr] = label
+                fpath = Path(eng.dir) / "chain_extra.json"
+                try:
+                    cur = json.loads(fpath.read_text(encoding="utf-8"))
+                    if not isinstance(cur, dict):
+                        cur = {}
+                except (OSError, ValueError):
+                    cur = {"eth": {}, "btc": {}}
+                cur.setdefault("eth" if is_eth else "btc", {})[addr] = label
+                fpath.parent.mkdir(parents=True, exist_ok=True)
+                _tmp = fpath.with_suffix(".json.tmp")
+                _tmp.write_text(json.dumps(cur, ensure_ascii=False), encoding="utf-8")
+                _tmp.replace(fpath)
+                return self._json(200, {"ok": True, "address": addr, "label": label})
             if path == "/api/refresh":
                 eng = self.engine
                 for fn in (lambda: eng.tick(), eng.chain._tick):
@@ -3273,8 +3335,26 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/api/settings":
                 eng = self.engine
                 return self._json(200, {
+                    "version": VERSION,
                     "alert_types": {t: _alert_type_enabled(t, getattr(eng, "dir", None)) for t in ALERT_TYPES},
                     "whales": (eng.watchlist.list() if hasattr(eng, "watchlist") else [])})
+            if u.path == "/api/settings/logs":
+                lines = []
+                try:
+                    import subprocess as _sp
+                    r = _sp.run(["journalctl", "--user", "-u", "forest-clock-dashboard.service",
+                                 "-n", "60", "--no-pager", "-o", "short-iso"], capture_output=True, text=True, timeout=6)
+                    if r.returncode == 0 and r.stdout.strip():
+                        lines = r.stdout.splitlines()[-60:]
+                except Exception:
+                    lines = []
+                if not lines:
+                    try:
+                        _lp = Path(self.engine.dir) / "feedback_cycle.log"
+                        lines = _lp.read_text(encoding="utf-8", errors="replace").splitlines()[-60:]
+                    except OSError:
+                        lines = []
+                return self._json(200, {"lines": lines})
             if u.path == "/api/data_quality":
                 return self._json(200, eng.data_quality())
             if u.path == "/api/state":
@@ -3324,7 +3404,10 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception as e:
                     return self._json(200, {"ok": False, "error": str(e)[:120]})
             if u.path == "/api/chain":
-                return self._json(200, {"recent": eng.chain.recent(50), "pnl": eng.chain.pnl_summary()})
+                eng = self.engine
+                _addrs = ([{"addr": a, "label": l, "chain": "eth"} for a, l in eng.chain.eth_addrs.items()]
+                          + [{"addr": a, "label": l, "chain": "btc"} for a, l in eng.chain.btc_addrs.items()])
+                return self._json(200, {"recent": eng.chain.recent(50), "pnl": eng.chain.pnl_summary(), "addresses": _addrs})
             if u.path == "/api/klines":
                 sym, rng = q.get("symbol", "BTCUSDT"), q.get("range", "24h")
                 if sym not in SYMBOLS or rng not in RANGES:

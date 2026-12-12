@@ -94,37 +94,32 @@ window.FCUI = (() => {
     setTimeout(() => t.remove(), 2000);
   }
   function pullToRefresh(onRefresh){
-    // iOS 规范（原型第二版修订）: 下拉刷新是唯一刷新方式——跟手位移+阻尼, 过阈值松手触发, 菊花转圈, 完成后回弹
+    // 第三版（prototype-v3）: 横向进度条——顶部细条左右展开，成功变绿、失败变红，1 秒后消失
     const ptr = document.createElement('div');
-    ptr.innerHTML = '<div class="ptr-spin"></div>';
-    ptr.style.cssText = 'position:fixed;top:0;left:0;right:0;height:0;overflow:hidden;display:grid;place-items:center;z-index:25;pointer-events:none';
-    const stl = document.createElement('style');
-    stl.textContent = '.ptr-spin{width:22px;height:22px;border-radius:50%;border:2.5px solid var(--bd);border-top-color:var(--brand);opacity:0}.ptr-spin.go{animation:ptrspin .7s linear infinite;opacity:1}@keyframes ptrspin{to{transform:rotate(360deg)}}';
-    document.head.appendChild(stl);
+    ptr.style.cssText = 'position:fixed;top:0;left:50%;transform:translateX(-50%);height:3px;width:0;background:var(--brand);border-radius:2px;z-index:60;transition:width .15s,background .2s;pointer-events:none';
     document.body.appendChild(ptr);
-    let y0 = null, pulling = false;
-    addEventListener('touchstart', e => { if (scrollY === 0) { y0 = e.touches[0].clientY; pulling = true; } }, {passive:true});
+    let y0 = null, pulling = false, busy = false;
+    const resetBar = () => { ptr.style.width = '0'; ptr.style.background = 'var(--brand)'; busy = false; };
+    addEventListener('touchstart', e => { if (scrollY === 0 && !busy) { y0 = e.touches[0].clientY; pulling = true; } }, {passive:true});
     addEventListener('touchmove', e => {
       if (!pulling) return;
       const d = e.touches[0].clientY - y0;
-      if (d > 0) {
-        ptr.style.height = Math.min(d * 0.45, 64) + 'px';
-        ptr.firstChild.style.opacity = Math.min(d / 90, 1);
-        ptr.firstChild.style.transform = 'rotate(' + d * 2.2 + 'deg)';
-      }
+      if (d > 0) ptr.style.width = Math.min(d * 1.6, 320) + 'px';
     }, {passive:true});
     addEventListener('touchend', e => {
       if (!pulling) return;
       pulling = false;
       const d = e.changedTouches[0].clientY - y0;
-      if (d > 90 && onRefresh) {
-        ptr.style.height = '52px'; ptr.firstChild.classList.add('go');
-        const done = Promise.resolve().then(() => onRefresh()).catch(() => {});
-        const collapse = () => { ptr.style.height = '0'; ptr.firstChild.classList.remove('go'); };
-        done.then(() => setTimeout(collapse, 300));
-        setTimeout(collapse, 4000);
-      } else ptr.style.height = '0';
       y0 = null;
+      if (d > 80 && onRefresh && !busy) {
+        busy = true;
+        ptr.style.width = '100%';
+        Promise.resolve().then(() => onRefresh()).then(ok => {
+          ptr.style.background = ok === false ? 'var(--down)' : 'var(--up)';
+          setTimeout(resetBar, 1000);
+        }).catch(() => { ptr.style.background = 'var(--down)'; setTimeout(resetBar, 1000); });
+        setTimeout(resetBar, 5000);
+      } else ptr.style.width = '0';
     }, {passive:true});
   }
   return { init, sheet, closeSheet, openSettings, toast };

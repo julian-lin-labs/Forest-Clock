@@ -93,7 +93,8 @@ def test_header_logo_and_favicon():
     page = ph.PAGE
     assert '<img class="logo" src="/logo.png"' in page
     assert '<link rel="icon" type="image/png" href="/logo.png">' in page
-    assert 'aria-label="主导航"' in page and "aria-current" in page
+    assert 'aria-label="移动端主导航"' in page and "aria-current" in page
+    assert 'aria-label="总菜单"' in page and 'aria-label="本页菜单"' in page  # 第三版双菜单
     assert "min-height:44px" in page and ":focus-visible" in page
 
 

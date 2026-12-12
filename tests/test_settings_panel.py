@@ -102,9 +102,65 @@ def test_whale_notify_off_sends_nothing(tmp_path):
 def test_page_wires_settings_defs():
     page = ds.PAGE
     assert "/api/settings/alert-type" in page and "SETTINGS_DEFS" in page
-    assert "FCUI.init" in page and 'class="fc-more" id="moreBtn"' in page
+    assert "FCUI.init" in page and 'id="pageMenu"' in page and 'id="globalMenu"' in page
     assert 'id="refresh"' not in page and "cPhase" not in page
     # 原型第二版：巨鲸横排胶囊 + 持仓卡片 + 预测人话 + 菜单扩容
     assert 'id="whaleChips"' in page and 'id="wposCards"' in page
     assert "fc-m-whale" in page and "fc-m-status" in page and "每只巨鲸单独设置" in page
     assert "过去十次大约对" in page and "查看详情" in page and "whale:" in page
+
+
+def _get(port, path):
+    st, _, b = ds._http(port, "GET", path, {"Host": f"127.0.0.1:{port}"})
+    return st, json.loads(b or b"{}")
+
+
+class _ChainStub:
+    def __init__(self):
+        self.eth_addrs = {}
+        self.btc_addrs = {}
+        self._lock = threading.RLock()
+
+    def recent(self, n=50):
+        return []
+
+    def pnl_summary(self):
+        return []
+
+
+def test_snooze_all_global_suppression(tmp_path):
+    e = _engine(tmp_path)
+    from ui.dashboard_server import JsonStore
+    e.alert_controls_store = JsonStore(tmp_path / "alert_controls.json", {})
+    e.alert_snooze("__all__", "__all__", None, 60)
+    assert e._alert_suppression("fast_move", "BTC", 1) == "snooze"
+    assert e._alert_suppression("fast_move", "BTC", 1, critical=True) is None  # 重要事件绕过
+    e.alert_clear("__all__", "__all__", None)
+    assert e._alert_suppression("fast_move", "BTC", 1) is None
+
+
+def test_settings_debug_endpoints(tmp_path):
+    e = _engine(tmp_path)
+    e.chain = _ChainStub()
+    srv, port, oe, oa = _serve(tmp_path, e)
+    try:
+        st, j = _post(port, "/api/settings/test-notify", {})
+        assert st == 200 and j["ok"] is True
+        assert any("测试通知" in t for t, _ in e.notify.sent)
+        st, j = _post(port, "/api/settings/feedback", {"text": "测试反馈内容"})
+        assert st == 200 and j["ok"] is True
+        assert "测试反馈内容" in (tmp_path / "feedback.txt").read_text(encoding="utf-8")
+        st, _ = _post(port, "/api/settings/feedback", {"text": "  "})
+        assert st == 400
+        st, j = _get(port, "/api/settings/logs")
+        assert st == 200 and isinstance(j.get("lines"), list)
+        st, j = _post(port, "/api/chain/add", {"address": "0x1234567890abcdef", "label": "测试链上"})
+        assert st == 200 and j["ok"] is True
+        assert e.chain.eth_addrs.get("0x1234567890abcdef") == "测试链上"
+        st, j = _get(port, "/api/chain")
+        assert any(a.get("label") == "测试链上" for a in j.get("addresses", []))
+        st, j = _get(port, "/api/settings")
+        assert j.get("version")  # GET /api/settings 带 version（关于菜单）
+    finally:
+        ds.Handler.engine, ds.Handler.access = oe, oa
+        srv.shutdown()

@@ -18,8 +18,8 @@ from ui.dashboard_server import DB, Engine, Handler, JsonStore
 def test_mobile_alerts_view_structure_and_a11y():
     html = ds.PAGE
     # 视图与导航（桌面顶栏 + ≤820px 底部导航共用 VIEWS）
-    assert 'id="v-alerts"' in html and "'alerts','告警','alerts'" in html and "NAVICONS" in html  # 阶段 7 验收修复：emoji 图标改 SVG
-    assert 'id="arefresh"' not in html and "ptr-spin" in html  # iOS 规范: 下拉刷新唯一入口, 无刷新按钮
+    assert 'id="v-message"' in html and 'id="msgSeg"' in html and "NAVICONS" in html  # 第三版三页：消息=提醒+新闻分段
+    assert 'id="arefresh"' not in html and "height:3px;width:0" in html  # 第三版横向刷新条, 无刷新按钮
     for el in ("ahealth", "aalerts", "arisk"):
         assert f'id="{el}"' in html
     # 移动端三件套数据：健康 / 告警列表 / 风险，仅在告警视图拉取

@@ -114,7 +114,7 @@ def test_digest_lists_only_large_movers():
          })
     assert "NVDA" in out and "COKE" in out
     assert "AAPL" not in out
-    assert "关注股票 24 小时涨跌" in out
+    assert "【关注的股票】" in out and "最强 NVDA +2.5%" in out and "最弱 COKE -3.0%" in out  # 第三版：最强/最弱一句
 
 
 def test_digest_omits_section_when_no_movers():

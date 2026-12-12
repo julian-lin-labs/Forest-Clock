@@ -79,10 +79,10 @@ def test_mobile_true_responsive_css():
 
 def test_refresh_button_icon_component():
     page = ph.PAGE
-    # iOS 规范 + 原型第二版修订: 下拉刷新为唯一刷新入口, 菜单与页面都不放刷新按钮
-    assert 'class="fc-more" id="moreBtn"' in page and 'aria-label="更多操作"' in page
-    assert "fc-m-refresh" not in page and 'id="arefresh"' not in page
-    assert "ptr-spin" in page and "FCUI.toast" in page
+    # 第三版双菜单：左上总菜单 + 右上页内菜单（···），无 fc-more；下拉横条为唯一刷新入口
+    assert 'id="globalMenu"' in page and 'id="pageMenu"' in page and 'aria-label="本页菜单"' in page
+    assert "fc-m-refresh" not in page and 'id="arefresh"' not in page and "fc-more" not in page.split("FCUI")[0][-2000:]
+    assert "height:3px;width:0" in page and "FCUI.toast" in page  # 第三版横向进度条
     assert "⟳" not in page
     assert "inputmode=\"decimal\"" in page or "inputmode:'decimal'" in page or 'inputmode="decimal"' in page
     assert "confirmDanger" in page and "dangerbtn" in page

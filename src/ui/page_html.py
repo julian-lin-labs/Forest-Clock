@@ -117,7 +117,7 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible{ou
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 .sg{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}.sc{border:1px solid var(--bd);border-radius:var(--r-md);padding:10px;cursor:pointer;background:var(--card)}.sc.on{border-color:var(--ac);box-shadow:0 0 0 1px var(--ac)}
 .sc b{font-size:15px}.sc svg{width:100%;height:34px;display:block;margin-top:4px}
-.bnav{display:none}
+.bnav{display:flex;position:fixed;left:16px;right:16px;bottom:calc(12px + env(safe-area-inset-bottom));z-index:30;background:var(--tab-bg);backdrop-filter:blur(10px);border-radius:var(--r-pill);box-shadow:0 4px 24px rgba(19,23,34,.16);padding:6px}
 .inp{border:1px solid var(--bd);background:var(--card);color:var(--fg);border-radius:var(--r-sm);padding:6px 9px;font:inherit;min-width:0}
 #tSym,#tSide{border:1px solid var(--bd);background:var(--card);color:var(--fg);border-radius:var(--r-sm);padding:6px 9px;font:inherit}
 #tQty{flex:1 1 90px;min-width:80px}
@@ -131,6 +131,7 @@ table td,table th{padding:6px 7px}
 .fc-switch{position:relative;width:51px;height:31px;flex:none;display:inline-block}.fc-switch input{opacity:0;width:100%;height:100%;margin:0;cursor:pointer}.fc-switch i{position:absolute;inset:0;background:var(--bd);border-radius:var(--r-pill);transition:.2s;pointer-events:none}.fc-switch i::after{content:"";position:absolute;left:2px;top:2px;width:27px;height:27px;background:var(--card);border-radius:50%;box-shadow:0 1px 4px rgba(0,0,0,.25);transition:.2s}.fc-switch input:checked + i{background:var(--brand)}.fc-switch input:checked + i::after{transform:translateX(20px)}.fc-switch input:disabled{cursor:wait}
 .fc-row{display:flex;align-items:center;gap:12px;padding:13px 0;border-bottom:1px solid var(--line)}.fc-row:last-child{border-bottom:0}.fc-row .grow{flex:1;min-width:0}
 .fc-loadbar{position:fixed;top:0;left:0;height:3px;width:40%;background:var(--accent);z-index:60;animation:fcload 1s ease-in-out infinite alternate}@keyframes fcload{from{left:0;width:35%}to{left:60%;width:35%}}
+.iconbtn{width:44px;height:44px;border:0;border-radius:50%;background:transparent;color:var(--ink);display:grid;place-items:center;cursor:pointer;flex:none;padding:0}
 .fc-toast{position:fixed;top:calc(10px + env(safe-area-inset-top));left:50%;transform:translateX(-50%);background:var(--ink);color:var(--paper);padding:10px 18px;border-radius:var(--r-pill);z-index:70;font-size:14px;box-shadow:var(--shadow);max-width:88vw;text-align:center}
 .dangerbtn{background:var(--down);color:var(--on-brand);border-color:var(--down)}
 .skel{height:16px;border-radius:8px;background:var(--tag);margin:12px 0;animation:skelpulse 1.2s ease-in-out infinite alternate}
@@ -175,9 +176,9 @@ __FCUI_JS__
 </script>
 </head><body>
 <div id="health-panel-anchor"></div>
-<div class="hdr"><span class="brand"><img class="logo" src="/logo.png" alt="Forest Clock 森林时钟 Logo" width="32" height="32">Forest Clock · 森林时钟</span>
- <div class="nav" id="nav" role="navigation" aria-label="主导航"></div>
- <div class="morewrap"><button class="fc-more" id="moreBtn" aria-label="更多操作" aria-haspopup="menu" title="更多">···</button></div></div>
+<div class="hdr"><button class="iconbtn" id="globalMenu" aria-label="总菜单"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button><span class="brand"><img class="logo" src="/logo.png" alt="Forest Clock 森林时钟 Logo" width="32" height="32">森林时钟</span>
+ <span class="sp"></span>
+ <button class="iconbtn" id="pageMenu" aria-label="本页菜单"><svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg></button></div>
 <div class="wrap">
 <div class="warn" id="warn" style="display:none"></div>
 
@@ -213,7 +214,7 @@ __FCUI_JS__
    <div id="fundbox" class="sub">基本面加载中…</div>
   </div>
  </div>
- <div class="card"><h2>📡 监控（链上地址 / 巨鲸）<span class="sub" id="monsum"></span></h2>
+ <div class="card" id="whaleCard"><h2>巨鲸在做什么<span class="sub" id="monsum"></span></h2>
   <div class="seg" id="montab" style="margin-bottom:8px"></div>
 
   <!-- 巨鲸一级菜单（原型第二版：横排胶囊 + 持仓卡片；管理收进 ··· 巨鲸管理） -->
@@ -221,8 +222,10 @@ __FCUI_JS__
    <div class="chips" id="whaleChips" role="tablist" aria-label="选择巨鲸"></div>
    <section class="card" style="margin:4px 0 0">
     <h2 id="whaleTitle"></h2>
-    <div class="row"><div class="grow">账户价值</div><b id="whaleValue"></b></div>
-    <div class="row"><div class="grow">加入后盈亏</div><b id="whalePnl"></b></div>
+    <div id="whaleHistTotal" class="muted" style="margin-top:8px">加入后总盈亏 —</div>
+    <div id="whaleHistFloat" class="muted">其中浮盈浮亏 —（还没落袋）</div>
+    <button class="expand" id="whaleHistBtn">查看历史 ›</button>
+    <div id="whaleHistDetail" style="display:none"></div>
     <div id="wposCards"></div>
     <button class="expand" id="whaleExpand" style="display:none"></button>
    </section>
@@ -240,9 +243,9 @@ __FCUI_JS__
  </div>
 </div>
 
-<div class="view" id="v-pos">
+<div class="view" id="v-position">
  <div class="card"><h2>我的模拟账户<span class="sub">现货 + 合约（独立账户 / 逐仓），统一总资产</span></h2>
-  <div class="kv" id="wallet"></div>
+  <p id="acctSummary" style="margin:2px 0 10px"></p><div class="kv" id="wallet"></div>
   <div class="seg" id="accttab" style="margin:10px 0"></div>
   <div id="acct-body"></div>
   <div class="sub" style="margin:6px 0 2px">总资产曲线（后台每分钟记录）</div>
@@ -272,15 +275,18 @@ __FCUI_JS__
   <div class="row" style="margin-bottom:0"><button class="btn" id="trmore">显示全部</button></div></div>
 </div>
 
-<div class="view" id="v-news">
- <div class="card news"><h2>金融资讯 <span class="seg" id="nf"></span></h2><div id="hl"></div><div id="news"></div><div class="sub" id="src"></div></div>
-</div>
-
-<div class="view" id="v-alerts">
- <div class="card"><h2>健康状态</h2><div id="ahealth" class="sub">加载中…</div></div>
- <div class="card"><h2>告警列表</h2><div id="aalerts" class="sub">加载中…</div>
+<div class="view" id="v-message">
+ <div class="seg" id="msgSeg"><button data-m="alert">提醒</button><button data-m="news">新闻</button></div>
+ <div id="msg-alert">
+  <div class="card"><div id="ahealth" class="sub">加载中…</div></div>
+  <div class="card"><div class="fc-row" style="border:0"><div class="grow"><b>链上追踪</b><div class="muted" style="color:var(--mu)">大额转账与地址列表</div></div><button class="wchip" id="chainEntry">查看 ›</button></div></div>
+  <div class="card"><h2>提醒</h2><div id="aalerts" class="sub">加载中…</div>
   <div class="row" style="margin-bottom:0"><span class="sub" id="asum"></span></div></div>
- <div class="card"><h2>账户风险（只读）</h2><div id="arisk" class="sub">加载中…</div></div>
+  <div class="card"><h2>账户风险（只读）</h2><div id="arisk" class="sub">加载中…</div></div>
+ </div>
+ <div id="msg-news" style="display:none">
+  <div class="card news"><h2>新闻 <span class="seg" id="nf"></span></h2><div id="hl"></div><div id="news"></div><div class="sub" id="src"></div></div>
+ </div>
 </div>
 </div>
 <div class="bnav" id="bnav" role="navigation" aria-label="移动端主导航"></div>
@@ -295,7 +301,7 @@ const cls=x=>x>=0?'up':'dn';
 const tm=(t,withDate)=>{const d=new Date(t),p=n=>String(n).padStart(2,'0');return (withDate?p(d.getMonth()+1)+'-'+p(d.getDate())+' ':'')+p(d.getHours())+':'+p(d.getMinutes())};
 const _etagCache={};
 const api=async u=>{const h=_etagCache[u]&&_etagCache[u].etag?{'If-None-Match':_etagCache[u].etag}:{};const r=await fetch(u,{headers:h});if(r.status===304&&_etagCache[u])return _etagCache[u].json;const j=await r.json();if(!r.ok)throw new Error(j.error||r.status);const et=r.headers.get('ETag');if(et)_etagCache[u]={etag:et,json:j};return j};
-const S={state:null,sym:'BTCUSDT',hist:{k:'all',off:0},sig:{},mtop:'BTCUSDT',mon:'whale',posTab:'all',hist:false,acctAcct:'spot',acctSig:null,whaleExpanded:{},whaleRedraw:{},whaleSel:null,whaleEdit:null};
+const S={state:null,sym:'BTCUSDT',hist:{k:'all',off:0},sig:{},mtop:'BTCUSDT',mon:'whale',posTab:'all',hist:false,acctAcct:'spot',acctSig:null,whaleExpanded:{},whaleRedraw:{},whaleSel:null,whaleEdit:null,msgTab:'alert',whaleHistOpen:false};
 const sig=(k,o)=>{const s=JSON.stringify(o);if(S.sig[k]===s)return false;S.sig[k]=s;return true};
 const NAME={BTCUSDT:'Bitcoin',ETHUSDT:'Ethereum'},SHORT={BTCUSDT:'BTC',ETHUSDT:'ETH'};
 const HZN={short:'未来1小时',long:'未来15天'},KEYN={BTC_short:'BTC 短线',ETH_short:'ETH 短线',BTC_long:'BTC 长线',ETH_long:'ETH 长线'};
@@ -361,24 +367,32 @@ const sc=new Chart($('#cv2'),{mode:'index',sym:'NVDA',range:'1d',url:(c,t)=>`/ap
 /* 底部导航图标：统一描边 SVG（24 网格、1.8 stroke、currentColor），替代 emoji（ui-ux-pro-max P4: SVG icons, no emoji；icons 库无导航条目命中时按通用规范手绘回退） */
 function svgIcon(paths){const s=document.createElementNS('http://www.w3.org/2000/svg','svg');s.setAttribute('viewBox','0 0 24 24');s.setAttribute('width','20');s.setAttribute('height','20');s.setAttribute('fill','none');s.setAttribute('stroke','currentColor');s.setAttribute('stroke-width','1.8');s.setAttribute('stroke-linecap','round');s.setAttribute('stroke-linejoin','round');s.setAttribute('aria-hidden','true');for(const d of paths){const p=document.createElementNS('http://www.w3.org/2000/svg','path');p.setAttribute('d',d);s.appendChild(p)}return s}
 const NAVICONS={market:['M3 17l5-6 4 3 6-8','M3 21h18'],pos:['M4 8h16v11H4z','M4 8l2-4h12l2 4','M9 21v-5h6v5H9z'],alerts:['M18 9a6 6 0 10-12 0c0 6-2 7-2 7h16s-2-1-2-7','M10 20a2.2 2.2 0 004 0'],news:['M5 5h12v14H6a2 2 0 01-2-2V5z','M17 8h2v9','M8 9h5M8 13h5']};
-const VIEWS=[['market','行情','market'],['pos','仓位','pos'],['alerts','告警','alerts'],['news','新闻','news']];
+const VIEWS=[['market','行情','market'],['position','仓位','pos'],['message','消息','alerts']];
 async function refreshWhaleFast(){try{const w=await api('/api/whale');if(S.state&&w&&w.addrs){S.state.whale=w;renderWhaleList()}}catch(e){}}
-function nav(){const cur=(location.hash||'#market').slice(1);const v=['market','pos','alerts','news'].includes(cur)?cur:'market';
- ['market','pos','alerts','news'].forEach(x=>$('#v-'+x).classList.toggle('on',x===v));
- $('#nav').replaceChildren(...VIEWS.map(x=>h('a',{href:'#'+x[0],class:x[0]===v?'on':'',...(x[0]===v?{'aria-current':'page'}:{})},x[1])));
+function ctlMsgSeg(){document.querySelectorAll('#msgSeg button').forEach(b=>{b.setAttribute('aria-selected',String((b.dataset.m||'alert')===(S.msgTab||'alert')));b.onclick=()=>{S.msgTab=b.dataset.m;ctlMsgSeg();if(S.view==='message'){if(S.msgTab==='alert')renderAlerts(true);else renderNews()}}});
+ const a=$('#msg-alert'),n=$('#msg-news');if(a)a.style.display=(S.msgTab||'alert')==='alert'?'block':'none';if(n)n.style.display=(S.msgTab||'alert')==='news'?'block':'none';}
+function nav(){let cur=(location.hash||'#market').slice(1);
+ if(cur==='whalehist'){S.whaleHistOpen=true;cur=S.view||'market'}
+ const map={market:'market',pos:'position',position:'position',alerts:'message',news:'message',message:'message'};
+ if(cur==='alerts')S.msgTab='alert';
+ if(cur==='news')S.msgTab='news';
+ const v=map[cur]||'market';S.view=v;
+ ['market','position','message'].forEach(x=>$('#v-'+x).classList.toggle('on',x===v));
  $('#bnav').replaceChildren(...VIEWS.map(x=>h('a',{href:'#'+x[0],class:x[0]===v?'on':'',...(x[0]===v?{'aria-current':'page'}:{})},svgIcon(NAVICONS[x[2]]),x[1])));
+ ctlMsgSeg();
  if(v==='market'){setTimeout(()=>{mc.draw();if(S.mtop==='stock')sc.draw()},0)}
- if(v==='pos')refreshWhaleFast();
- if(v==='alerts')renderAlerts(true)
- if(cur==='settings')setTimeout(()=>{try{FCUI.openSettings(SETTINGS_DEFS)}catch(e){}},60);}
+ if(v==='position')refreshWhaleFast();
+ if(v==='message'){if(S.msgTab==='alert')renderAlerts(true);else renderNews()}
+ if((location.hash||'').slice(1)==='settings')setTimeout(()=>{try{FCUI.openSettings(SETTINGS_DEFS)}catch(e){}},60);}
 window.addEventListener('hashchange',nav);
 
 /* ---------- 行情页 ---------- */
-function ctlTop(){seg($('#mtop'),[...(S.state?.config?.symbols||['BTCUSDT','ETHUSDT']).map(s=>[s,SHORT[s]||s.replace(/USDT$/,'')]),['stock','股票']],S.mtop,k=>{
+function ctlTop(){seg($('#mtop'),[...(S.state?.config?.symbols||['BTCUSDT','ETHUSDT']).map(s=>[s,({BTC:'比特币',ETH:'以太坊'})[SHORT[s]]||SHORT[s]||s.replace(/USDT$/,'')]),['stock','股票']],S.mtop,k=>{
  S.mtop=k;
  if(k!=='stock'){S.sym=k;mc.sym=k;mc.load();loadStats()}
  $('#mkt-coin').style.display=(k==='stock')?'none':'block';
  $('#mkt-stock').style.display=(k==='stock')?'block':'none';
+ const _wc=$('#whaleCard');if(_wc)_wc.style.display=(k==='stock')?'none':'';
  ctlTop();renderMarket();
  if(k==='stock'){renderStocks(true);setTimeout(()=>sc.draw(),50)}else{setTimeout(()=>mc.draw(),50)}})}
 function ctlMon(){seg($('#montab'),[['whale','🐋 巨鲸'],['chain','🔗 链上地址']],S.mon,k=>{S.mon=k;
@@ -430,10 +444,9 @@ function renderNews(){const st=S.state;if(!st)return;const f=S.nf||'all';const h
  if(!items.length){$('#news').replaceChildren(h('div',{class:'sub'},empty))}
  else $('#news').replaceChildren(...items.map(i=>h('div',{class:'it'},h('div',{},
   h('span',{class:'t'},tm(i.ts*1000,true)),
-  i.sev?h('span',{class:'t'},'严重度 '+i.sev):null,
-  i.impact!=null?h('span',{class:'t '+cls(i.impact)},'影响分 '+sg(i.impact,0)):null,
+  i.impact!=null?h('span',{class:'t '+cls(i.impact)},i.impact>=30?'对币价偏利好':i.impact<=-30?'对币价偏利空':'对币价没什么影响'):null,
   ...(i.tags||[]).map(t=>h('span',{class:'t'},t))),
-  h('a',{href:i.link,target:'_blank',rel:'noopener noreferrer'},i.title),
+  h('a',{href:i.link,target:'_blank',rel:'noopener noreferrer'},/[\u4e00-\u9fff]/.test(i.title)?i.title:'英文新闻：'+i.title),
   h('div',{class:'sub'},i.src?(i.src.join(' · ')+(i.n>1?'（'+i.n+' 源）':'')):(i.sub||'')))));
  $('#src').textContent='来源：'+Object.entries(st.news.sources).map(([k,v])=>k+(v.ok?'✓':'✗')).join(' ')+'　加密资讯影响分为关键词启发式估计，非投资建议'}
 function renderMarket(){const st=S.state;if(!st)return;$('#pair').textContent=NAME[S.sym]+' · '+S.sym+' · Binance 公开行情（仅模拟）';
@@ -473,13 +486,11 @@ function renderWhaleAddr(addr, expandKey){
  const cfg=addrs.find(a=>a.address===addr);
  if(!cfg)return;
  const snap=snaps[addr]||{ok:false,positions:[],ts:0};
- const title=$('#whaleTitle'),val=$('#whaleValue'),pnlEl=$('#whalePnl'),box=$('#wposCards'),ex=$('#whaleExpand'),sum=$('#whsum'),tl=$('#wtl');
- const pnl=(wl.pnl||{})[addr]||{};
+ const title=$('#whaleTitle'),box=$('#wposCards'),ex=$('#whaleExpand'),sum=$('#whsum'),tl=$('#wtl');
  const all=(snap.positions||[]).slice().sort((a,b)=>(b.notional||0)-(a.notional||0));
  title.textContent=(cfg.label||addr)+'的持仓 · 共 '+all.length+' 条';
- val.textContent=snap.ok?'$'+fmt(snap.account_value,0):'数据获取中…';
- pnlEl.textContent=pnl.pnl_usd==null?'—':(pnl.pnl_usd>=0?'+':'')+fmt(pnl.pnl_usd,0);
- pnlEl.className=pnl.pnl_usd==null?'':cls(pnl.pnl_usd);
+ renderWhaleHistInto(addr);
+ const _hb=$('#whaleHistBtn');if(_hb)_hb.onclick=()=>{S.whaleHistOpen=!S.whaleHistOpen;renderWhaleHistInto(addr)};
  sum.textContent=snap.ts?('更新于 '+tm(snap.ts*1000)):'';
  tl.textContent='持仓异动（新开/平仓/方向反转/增减仓）实时推送到电报与邮件。';
  if(!snap.ok){box.replaceChildren(h('p',{class:'muted'},'数据获取中…'));ex.style.display='none';return}
@@ -595,8 +606,8 @@ async function renderAlerts(force){const now=Date.now();if(!force&&S._alertsAt&&
  const box=$('#aalerts');if(!box)return;
  try{const [hl,al,rk]=await Promise.all([api('/api/health'),api('/api/alerts?limit=30'),api('/api/risk')]);
   const hs=Object.values(hl.health||{}),bad=hs.filter(v=>!v.ok);
-  $('#ahealth').replaceChildren(h('div',{},h('span',{class:'chip '+(bad.length?'bad':'ok')},bad.length?'异常 '+bad.length+' 项':'全部正常'),h('span',{class:'sub'},' 阶段 '+(hl.phase||'—')+' · 上次周期 '+(hl.last_cycle?tm(hl.last_cycle*1000):'—'))),
-   ...Object.entries(hl.health||{}).map(([k,v])=>h('div',{},h('span',{class:'t'+(v.ok?'':' bad')},v.status||'?'),k+'：'+(v.err||'正常'))));
+  const _deg=(hl.own_health||{}).degraded||[];
+  $('#ahealth').replaceChildren(_deg.length?h('div',{},h('span',{class:'badge red'},'数据异常'),' '+_deg.map(d=>d.text).join('；')):h('div',{},h('span',{class:'badge'},'一切正常'),' 数据和通知都在工作。'));
   const evs=al.events||[];$('#asum').textContent=evs.length?('最近 '+evs.length+' 条'):'';
   if(!evs.length)box.replaceChildren(h('div',{class:'sub'},'暂无告警事件记录'));
   else box.replaceChildren(...evs.map(ev=>{
@@ -633,6 +644,7 @@ function renderAcct(){const st=S.state;if(!st||!st.myacct)return;const A=st.myac
   h('span',{class:'sub'},'总资产'),h('b',{class:'big',style:cls(W.equity)},fmt(W.equity,2)+' U'),
   h('span',{class:'sub'},'本金'),h('span',{},fmt(W.principal,2)+' U'),
   h('span',{class:'sub'},'盈亏'),h('b',{class:cls(W.pnl)},sg(W.pnl,2)+' U'+(W.pnl_pct==null?'':'（'+sg(W.pnl_pct,2)+'%）')));
+ const _as=$('#acctSummary');if(_as){const _ac=A[S.acctAcct]||{};_as.innerHTML='比本金'+(W.pnl>=0?('多了 <b class="'+cls(W.pnl)+'">'+fmt(W.pnl,0)+'</b>，赚了约 '+fmt(Math.abs(W.pnl_pct||0),1)+'%'):('少了 <b class="'+cls(W.pnl)+'">'+fmt(-W.pnl,0)+'</b>，亏了约 '+fmt(Math.abs(W.pnl_pct||0),1)+'%'))+'。本金 '+fmt(W.principal,0)+' 美元 · 还能用 '+fmt(_ac.cash||0,0)+' 美元';}
  const a=A[S.acctAcct];
  seg($('#accttab'),[['spot','现货'],['futures','合约（逐仓）']],S.acctAcct,k=>{S.acctAcct=k;S.acctSig=null;renderAcct()});
  const body=$('#acct-body');
@@ -665,7 +677,7 @@ function renderAcct(){const st=S.state;if(!st||!st.myacct)return;const A=st.myac
    h('input',{id:'tFee',class:'inp',type:'number',step:'any',min:'0',value:String(a.fee*100),style:'width:88px',placeholder:'手续费%'}),
    h('button',{class:'btn',id:'tBuy',style:'flex:1 1 100%'},isFut?'开仓':'买入')),
   h('div',{class:'sub'},isFut?'逐仓：开仓冻结保证金 = 名义 ÷ 杠杆，另收手续费；平仓返还保证金 ± 盈亏。':'现货：只做多，买入花现金得币，卖出得现金。'));
- body.replaceChildren(panel);
+ const _tdet=h('details',{id:'tradeDet'},h('summary',{},'下单'));_tdet.append(panel);body.replaceChildren(_tdet);
  const setQty=v=>{$('#tQty').value=v};
  if($('#tQuick'))$('#tQuick').onclick=()=>{const lev=Math.max(1,+$('#tLev').value||1),pr=+$('#tPx').value||px||0;
   if(!pr){$('#myerr').textContent='需要价格（现价未就绪时请手填）';return}setQty(((a.cash*0.95*lev)/pr).toFixed(6))};
@@ -680,22 +692,23 @@ function renderAcct(){const st=S.state;if(!st||!st.myacct)return;const A=st.myac
  eqCurve(A.history,s => S.acctAcct==='futures'?s.futures:s.spot, a.principal);
 }
 function buildAcctLive(a){const box=$('#acct-live');if(!box)return;
- const cols=['币种','方向','杠杆','数量','入场价','现价','保证金','强平价','浮盈$','收益率%','操作'];
- const rows=[h('tr',{},...cols.map(x=>h('th',{},x)))];
- (a.positions||[]).forEach(p=>{const cells=[h('td',{},h('b',{},SHORT[p.sym]||p.sym)),h('td',{class:p.side>0?'up':'dn'},p.side>0?'多':'空'),h('td',{},p.leverage>1?p.leverage+'x':'—'),
-   h('td',{},fmt(p.qty,6)),h('td',{},fmt(p.entry)),h('td',{},p.price==null?'—':fmt(p.price)),h('td',{},fmt(p.margin,0)),
-   p.liq==null?h('td',{class:'sub'},'—'):h('td',{class:'sub'},fmt(p.liq,0)),
-   h('td',{class:cls(p.pnl)},p.pnl==null?'—':sg(p.pnl,1)),h('td',{class:cls(p.pnl_pct)},p.pnl_pct==null?'—':sg(p.pnl_pct,1)+'%'),
-   h('td',{},h('button',{class:'btn',onclick:()=>doClose(S.acctAcct,p)},'平'))];
-  rows.push(h('tr',{},...cells))});
+ const isFut=S.acctAcct==='futures';
+ const cnOf=sym=>({BTCUSDT:'比特币',ETHUSDT:'以太坊'})[sym]||(SHORT[sym]||sym.replace('USDT',''));
+ const cards=(a.positions||[]).filter(p=>p.qty).map(p=>h('div',{class:'pos'},
+   h('div',{class:'top'},h('span',{},cnOf(p.sym)+' ',h('span',{class:'badge'},p.side>0?'做多':'做空'),' ',h('span',{class:'badge amber'},isFut?('合约 '+p.leverage+'x'):'现货')),
+     h('span',{class:cls(p.pnl)},p.pnl==null?'—':sg(p.pnl,0))),
+   h('div',{class:'muted',style:'margin-top:6px'},'持有 '+fmt(p.qty,6)+' · 买入价 '+fmt(p.entry)+' · 现价 '+(p.price==null?'—':fmt(p.price))+(isFut?' · 保证金 '+fmt(p.margin,0)+' · 强平价 '+(p.liq==null?'—':fmt(p.liq,0)):'')),
+   h('div',{style:'margin-top:8px'},h('button',{class:'btn',onclick:()=>doClose(S.acctAcct,p)},'平仓'))));
+ let riskLine;
+ if(!isFut)riskLine=h('p',{style:'margin:12px 0 0'},h('span',{class:'badge amber'},'风险'),' 现货没有爆仓风险，跌多少都不会被强平。');
+ else{const ds=(a.positions||[]).filter(p=>p.liq&&p.price).map(p=>Math.abs((p.price-p.liq)/p.price*100));riskLine=h('p',{style:'margin:12px 0 0'},h('span',{class:'badge amber'},'风险'),' '+((ds.length)?('最近的强平价离现价约 '+fmt(Math.min(...ds),1)+'%，留意波动。'):'暂无强平数据。'))}
  box.replaceChildren(
   h('div',{class:'kv',style:'margin:4px 0 8px'},
    h('span',{},'权益'),h('b',{class:cls(a.pnl)},fmt(a.equity,2)+' U'),
    h('span',{},'可用现金'),h('span',{},fmt(a.cash,2)+' U'),
    h('span',{},'持仓保证金'),h('span',{},fmt(a.margin,2)+' U'),
-   h('span',{},'浮动盈亏'),h('b',{class:cls(a.upnl)},sg(a.upnl,2)+' U'),
-   h('span',{},'本账户盈亏'),h('b',{class:cls(a.pnl)},sg(a.pnl,2)+' U'+(a.pnl_pct==null?'':'（'+sg(a.pnl_pct,2)+'%）'))),
-  h('div',{class:'scroll'},h('table',{},...rows)));}
+   h('span',{},'浮动盈亏'),h('b',{class:cls(a.upnl)},sg(a.upnl,2)+' U')),
+  ...(cards.length?cards:[h('div',{class:'sub'},'暂无持仓')]),riskLine);}
 function acctLive(a){buildAcctLive(a);
  const st=S.state,el=$('#tPxNow');if(!el)return;const mkt=S.mtop==='ETHUSDT'?'ETH':'BTC',px=(st.prices||{})[mkt+'USDT']?st.prices[mkt+'USDT'].price:null;
  if(px!=null)el.textContent='现价 '+fmt(px);}
@@ -792,10 +805,10 @@ function renderTop(){const st=S.state;if(!st)return;
  S._phaseTxt=st.status.phase+(st.status.last_cycle?' · 预测 '+tm(st.status.last_cycle*1000):'');
  const t=st.telegram;S._tgTxt=t.enabled?(t.err?'电报异常':'电报已连接'):'电报未配置'}
 async function poll(){if(S._polling)return;S._polling=true;try{S.state=await api('/api/state');renderTop();renderWhaleList();if(S.whaleSel)renderWhaleAddr(S.whaleSel,'w'+S.whaleSel.slice(-4));renderChain();syncWhaleDefs((S.state.whale||{}).addrs||[]);const v=(location.hash||'#market').slice(1);
- if(v==='market'){$('#monsum').textContent='巨鲸实时持仓 · 链上变动实时推送';renderMarket()}else if(v==='pos'){renderPos()}else if(v==='alerts'){renderAlerts(false)}else if(v==='news'){renderNews()}}catch(e){warn('状态获取失败：'+e.message)}finally{S._polling=false}}
+ if(v==='market'){$('#monsum').textContent='巨鲸实时持仓 · 链上变动实时推送';renderMarket()}else if(v==='position'){renderPos()}else if(v==='message'){if((S.msgTab||'alert')==='alert')renderAlerts(false);else renderNews()}}catch(e){warn('状态获取失败：'+e.message)}finally{S._polling=false}}
 async function whoami(){try{const w=await api('/api/whoami');S._modeTxt=w.mode==='tailscale'?'Tailscale'+(w.user?' · '+w.user.split('@')[0]:''):'本机'}catch(e){S._modeTxt='连接异常'}}
-async function doRefresh(){try{const j=await postJSON('/api/refresh',{});if(j.error){warn('刷新失败：'+j.error);return}S.sig={};S.acctSig=null;await poll()}
- catch(e){warn('刷新失败：'+e.message)}}
+async function doRefresh(){try{const j=await postJSON('/api/refresh',{});if(j.error){warn('刷新失败：'+j.error);return false}S.sig={};S.acctSig=null;await poll();return true}
+ catch(e){warn('刷新失败：'+e.message);return false}}
 $('#histtoggle').onclick=()=>{S.hist=!S.hist;$('#histwrap').style.display=S.hist?'block':'none';
  $('#histtoggle').textContent=S.hist?'📜 隐藏预测历史与回测':'📜 显示预测历史与回测';
  if(S.hist)loadHist(true)};
@@ -846,7 +859,140 @@ async function openStatusSheet(){
  const fb=(oh.own_health||{}).feedback||{};
  FCUI.sheet('运行状态',`<div class="fc-row"><div class="grow">服务</div><b>运行中</b></div><div class="fc-row"><div class="grow">电报</div><b>${(S._tgTxt||'—').replace('电报','')}</b></div><div class="fc-row"><div class="grow">上次预测</div><b>${S._phaseTxt||'—'}</b></div><div class="fc-row"><div class="grow">自身健康</div><b>${deg||'正常'}</b></div><div class="fc-row"><div class="grow">反馈循环</div><b>${fb.age_sec!=null?Math.round(fb.age_sec/3600)+' 小时前成功':'—'}</b></div>`);
 }
-FCUI.init({onRefresh:doRefresh,settings:SETTINGS_DEFS,statusShort:()=>S._tgTxt||'',onWhaleManage:openWhaleManage,onChain:()=>{location.hash='pos';S.mon='chain';ctlMon()},onAccount:openAccountSheet,onStatus:openStatusSheet,statusHTML:()=>`状态：${S._phaseTxt||'—'}<br>电报：${S._tgTxt||'—'}<br>连接：${S._modeTxt||'本机'}`});
+
+/* ---------- 第三版：总菜单（左上）+ 页内菜单（右上 ···）+ 巨鲸历史 ---------- */
+const _histCache={};
+async function fetchWhaleHist(addr){
+ const c=_histCache[addr];if(c&&Date.now()-c.ts<60000)return c.data;
+ try{const d=await api('/api/whale/history?addr='+encodeURIComponent(addr));_histCache[addr]={data:d,ts:Date.now()};return d}catch(e){return null}
+}
+const _usdAbs=x=>x==null?'—':(Math.abs(x)>=10000?fmt(Math.abs(x)/10000,1)+' 万美元':fmt(Math.abs(x),0)+' 美元');
+const _usdW=x=>x==null?'—':((x>0?'+ ':x<0?'- ':'')+_usdAbs(x));
+const _coinCn=c=>({BTC:'比特币',ETH:'以太坊'})[c]||c;
+const _verbCn={open:'开仓',add:'加仓',reduce:'减仓',close:'平仓',reverse:'反转',threshold:'门槛变更'};
+function renderWhaleHistInto(addr){
+ const tot=$('#whaleHistTotal'),flo=$('#whaleHistFloat'),det=$('#whaleHistDetail'),btn=$('#whaleHistBtn');
+ if(!tot)return;
+ fetchWhaleHist(addr).then(d=>{
+  if(!d||!d.ok){tot.textContent='加入后总盈亏 —';flo.textContent='其中浮盈浮亏 —（还没落袋）';if(det)det.style.display='none';return}
+  const sm=d.summary||{},pf=d.profile||{},evs=d.events||[];
+  tot.textContent='加入后总盈亏 '+_usdW(sm.total_pnl);
+  flo.textContent='其中浮盈浮亏 '+_usdW(sm.floating)+'（还没落袋）';
+  if(btn)btn.textContent=S.whaleHistOpen?'收起历史':'查看历史 ›';
+  if(!det)return;
+  det.style.display=S.whaleHistOpen?'block':'none';
+  if(!S.whaleHistOpen)return;
+  const rows=[];
+  rows.push(h('div',{class:'sub'},'关注于 '+(pf.joined_at?tm(pf.joined_at*1000,true):'—')+(pf.left_at?' · 已取消关注 '+tm(pf.left_at*1000,true)+'（历史保留）':'')+(pf.threshold!=null?' · 提醒门槛 '+fmt(pf.threshold,0)+' 美元':'')));
+  rows.push(h('div',{},'已落袋 '+_usdW(sm.realized)+' · 还浮着 '+_usdW(sm.floating)));
+  rows.push(h('div',{},'胜率：平仓 '+(sm.closes||0)+' 笔'+(sm.win_rate==null?'，暂无数据':('，赚 '+Math.round(sm.win_rate*(sm.closes||0))+' 笔（'+Math.round(sm.win_rate*100)+'%）'))));
+  if(sm.best)rows.push(h('div',{},'最赚一笔：'+tm(sm.best.ts*1000,true)+' '+_coinCn(sm.best.coin)+'，赚 '+_usdAbs(sm.best.pnl)));
+  if(sm.worst)rows.push(h('div',{},'最亏一笔：'+tm(sm.worst.ts*1000,true)+' '+_coinCn(sm.worst.coin)+'，亏 '+_usdAbs(sm.worst.pnl)));
+  const bc=(d.by_coin||[])[0];
+  if(bc&&bc.pnl>0){const totR=(d.by_coin||[]).reduce((a2,x)=>a2+Math.max(0,x.pnl),0);rows.push(h('div',{},'擅长：'+(bc.side==='long'?'做多':'做空')+_coinCn(bc.coin)+(totR>0&&bc.pnl/totR>=0.5?'（赚的钱大半来自这里）':'')))}
+  if(evs.length){const e0=evs[0];rows.push(h('div',{},'最近动作：'+tm(e0.ts*1000,true)+' '+(_verbCn[e0.kind]||e0.kind)+' '+_coinCn(e0.coin)+((e0.side==='long'||e0.side==='short')?((e0.side==='long'?'做多':'做空')):'')+(e0.realized_pnl!=null?('，这笔'+(e0.realized_pnl>=0?'赚':'亏')+' '+_usdAbs(e0.realized_pnl)+(e0.estimated?'（预估）':'')):(e0.kind==='threshold'?('：'+(e0.note||'')):''))))}
+  (d.monthly||[]).forEach(m=>rows.push(h('div',{class:'sub'},m.month+' 已实现 '+_usdW(m.pnl))));
+  rows.push(h('canvas',{id:'whaleCurve',style:'width:100%;height:90px;margin-top:8px'}));
+  rows.push(h('div',{class:'sub',style:'margin-top:4px'},'收益曲线（加入后累计盈亏）'));
+  evs.slice(0,10).forEach(ev=>rows.push(h('div',{class:'sub'},tm(ev.ts*1000,true)+' · '+(_verbCn[ev.kind]||ev.kind)+' '+_coinCn(ev.coin)+' '+((ev.side==='long'?'做多':ev.side==='short'?'做空':'')+' '+(ev.qty?fmt(ev.qty,4):'')+(ev.price?' @ '+fmt(ev.price,2):'')+(ev.realized_pnl!=null?(' · '+(ev.realized_pnl>=0?'赚':'亏')+' '+_usdAbs(ev.realized_pnl)+(ev.estimated?'（预估）':'')):'')))));
+  det.replaceChildren(h('div',{class:'card',style:'margin:8px 0;padding:12px'},...rows));
+  requestAnimationFrame(()=>{
+   const cv=$('#whaleCurve');if(!cv)return;
+   const snaps=(d.snapshots||[]).slice().sort((a,b)=>a.ts-b.ts);
+   const pts=snaps.map(sn=>{let rc=0;(d.events||[]).forEach(ev=>{if(ev.realized_pnl!=null&&ev.ts<=sn.ts)rc+=ev.realized_pnl});return(rc+(sn.floating_pnl||0))});
+   const dpr=window.devicePixelRatio||1,W=cv.clientWidth||300,H=90;cv.width=W*dpr;cv.height=H*dpr;
+   const ctx=cv.getContext('2d');ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,W,H);
+   const css=getComputedStyle(document.documentElement);
+   if(pts.length<2){ctx.fillStyle=css.getPropertyValue('--mu');ctx.font='12px sans-serif';ctx.fillText('历史快照积累中…',8,20);return}
+   const mn=Math.min(...pts,0),mx=Math.max(...pts,0),rg=(mx-mn)||1;
+   ctx.strokeStyle=css.getPropertyValue('--bd');ctx.beginPath();const y0=H-(0-mn)/rg*(H-8)-4;ctx.moveTo(0,y0);ctx.lineTo(W,y0);ctx.stroke();
+   ctx.strokeStyle=pts[pts.length-1]>=pts[0]?'var(--up)':'var(--down)';ctx.lineWidth=2;ctx.beginPath();
+   pts.forEach((v,i)=>{const x=i/(pts.length-1)*(W-4)+2,y=H-(v-mn)/rg*(H-8)-4;i?ctx.lineTo(x,y):ctx.moveTo(x,y)});ctx.stroke();
+  });
+ });
+}
+async function openChainSheet(){
+ let d={};try{d=await api('/api/chain')}catch(e){}
+ const rows=(d.addresses||[]).map(a=>{
+  const last=(d.recent||[]).find(r=>(r.label||'')===(a.label||''));
+  return h('div',{class:'fc-row'},h('div',{class:'grow'},h('b',{},a.label||a.addr),h('div',{class:'muted',style:'color:var(--mu);font-size:13px'},last?('最近变动：'+tm(last.ts*1000,true)):'暂无变动')));
+ });
+ const p=FCUI.sheet('链上地址',`<div id="chRows"></div><button class="expand" id="chAddOpen">＋ 关注新地址</button><div id="chAddForm" style="display:none"><div class="row" style="border:0"><input id="chAddr" class="inp" placeholder="地址（0x… 或比特币地址）" autocomplete="off" style="flex:1;min-width:0"><input id="chLabel" class="inp" placeholder="标签（可选）" autocomplete="off" style="flex:1;min-width:0"><button class="btn" id="chAddBtn">关注</button></div><div class="sub" id="chMsg" style="color:var(--dn)"></div></div>`);
+ const rc=$('#chRows');if(rc)rc.replaceChildren(...(rows.length?rows:[h('p',{class:'muted'},'暂无链上追踪地址')]));
+ const eo=$('#chAddOpen',p);if(eo)eo.onclick=()=>{const f=$('#chAddForm',p);f.style.display=f.style.display==='none'?'block':'none'};
+ const ab=$('#chAddBtn',p);if(ab)ab.onclick=()=>{const a=$('#chAddr',p).value.trim(),l=$('#chLabel',p).value.trim();if(a.length<8){$('#chMsg',p).textContent='地址太短';return}postJSON('/api/chain/add',{address:a,label:l}).then(j=>{if(j.error){$('#chMsg',p).textContent=j.error;return}FCUI.closeSheet();openChainSheet()}).catch(e=>{$('#chMsg',p).textContent=e.message})};
+}
+function openGlobalMenu(){
+ const p=FCUI.sheet('森林时钟',`
+  <button class="fc-menu-item" id="g-notify">通知设置<span>›</span></button>
+  <button class="fc-menu-item" id="g-whale">巨鲸管理<span>›</span></button>
+  <button class="fc-menu-item" id="g-chain">链上地址<span>›</span></button>
+  <button class="fc-menu-item" id="g-account">模拟账户<span>›</span></button>
+  <button class="fc-menu-item" id="g-status">运行状态<span id="g-status-txt">…</span></button>
+  <div class="group" style="color:var(--mu);margin-top:14px">调试与反馈</div>
+  <button class="fc-menu-item" id="g-test">发送测试通知<span>›</span></button>
+  <button class="fc-menu-item" id="g-log">查看日志<span>›</span></button>
+  <button class="fc-menu-item" id="g-feedback">反馈问题<span>›</span></button>
+  <button class="fc-menu-item" id="g-about">关于<span id="g-ver">版本 —</span></button>`);
+ api('/api/settings').then(s2=>{const v=$('#g-ver');if(v&&s2.version)v.textContent='版本 '+s2.version}).catch(()=>{});
+ api('/api/health').then(hl=>{const t=$('#g-status-txt');if(t)t.textContent=((hl.own_health||{}).degraded||[]).length?'有异常 ›':'一切正常 ›'}).catch(()=>{const t=$('#g-status-txt');if(t)t.textContent='›'});
+ $('#g-notify',p).onclick=()=>{FCUI.closeSheet();FCUI.openSettings(SETTINGS_DEFS)};
+ $('#g-whale',p).onclick=()=>{FCUI.closeSheet();openWhaleManage()};
+ $('#g-chain',p).onclick=()=>{FCUI.closeSheet();openChainSheet()};
+ $('#g-account',p).onclick=()=>{FCUI.closeSheet();openAccountSheet()};
+ $('#g-status',p).onclick=()=>{FCUI.closeSheet();openStatusSheet()};
+ $('#g-test',p).onclick=()=>{FCUI.closeSheet();postJSON('/api/settings/test-notify',{}).then(j=>FCUI.toast(j.ok?'测试通知已发送':'发送失败：'+(j.error||'未知错误'))).catch(e=>FCUI.toast('发送失败：'+e.message))};
+ $('#g-log',p).onclick=async()=>{let lines=[];try{lines=(await api('/api/settings/logs')).lines||[]}catch(e){}FCUI.sheet('日志（最近 60 行）',`<pre style="white-space:pre-wrap;font-size:12px;max-height:55vh;overflow:auto">${lines.map(x=>x.replace(/</g,'&lt;')).join('\n')||'暂无日志'}</pre>`)};
+ $('#g-feedback',p).onclick=()=>{const q=FCUI.sheet('反馈问题',`<textarea id="fbText" class="inp" rows="4" placeholder="遇到什么问题？（会保存到本机供开发者查看）" style="width:100%"></textarea><button class="expand" id="fbSend">提交反馈</button>`);
+  $('#fbSend',q).onclick=()=>{const t=$('#fbText',q).value.trim();if(!t){FCUI.toast('请先填写内容');return}postJSON('/api/settings/feedback',{text:t}).then(j=>{if(j.error){FCUI.toast('保存失败：'+j.error);return}FCUI.closeSheet();FCUI.toast('反馈已保存')}).catch(e=>FCUI.toast('保存失败：'+e.message))}};
+ $('#g-about',p).onclick=()=>{const q=FCUI.sheet('关于',`<p id="aboutVer">森林时钟</p><p class="muted" style="color:var(--mu)">个人行情与巨鲸监控看板（模拟账户，仅供参考，不构成投资建议）。</p>`);api('/api/settings').then(s2=>{const el=$('#aboutVer',q);if(el&&s2.version)el.textContent='森林时钟 · 版本 '+s2.version}).catch(()=>{})};
+}
+function openSymbolSheet(){
+ const syms=((S.state||{}).config||{}).symbols||['BTCUSDT','ETHUSDT'];
+ const cn={BTCUSDT:'比特币',ETHUSDT:'以太坊'};
+ const stocks=(S.state?.stocks?.list)||[];
+ const rows=syms.map(s2=>`<div class="fc-row"><div class="grow"><b>${cn[s2]||s2.replace('USDT','')}</b><div class="muted" style="color:var(--mu);font-size:13px">${s2}</div></div><span class="badge">行情</span></div>`).join('');
+ const srows=stocks.map(s2=>`<div class="fc-row"><div class="grow"><b>${s2}</b></div><button class="wchip" data-srm="${s2}">移除</button></div>`).join('');
+ const p=FCUI.sheet('标的管理',`<div class="group" style="color:var(--mu);margin-top:10px">加密货币（服务端配置 TB_SYMBOLS）</div>${rows}<div class="group" style="color:var(--mu);margin-top:14px">关注股票</div>${srows||'<p class="muted">暂无关注股票，在行情页股票区添加。</p>'}`);
+ p.querySelectorAll('[data-srm]').forEach(b=>b.onclick=()=>{postJSON('/api/watch',{action:'remove',symbol:b.dataset.srm}).then(j=>{if(j.error){FCUI.toast(j.error);return}FCUI.closeSheet();poll()}).catch(e=>FCUI.toast('移除失败：'+e.message))});
+}
+function openPageMenu(){
+ const v=S.view||'market';
+ if(v==='market'){
+  const fcName={auto:'自动',short:'1小时',long:'15天',off:'关闭'}[mc.fc]||mc.fc;
+  const p=FCUI.sheet('行情',`
+   <button class="fc-menu-item" id="pm-style">图表样式<span>${mc.style==='area'?'面积':'K线'} ›</span></button>
+   <button class="fc-menu-item" id="pm-fc">预测线<span>${fcName} ›</span></button>
+   <button class="fc-menu-item" id="pm-marks">显示历史判断<span>${mc.showMarks?'已开':'已关'} ›</span></button>
+   <button class="fc-menu-item" id="pm-syms">标的管理<span>›</span></button>`);
+  $('#pm-style',p).onclick=()=>{mc.style=mc.style==='area'?'candle':'area';ctlMarket();mc.draw();FCUI.closeSheet();FCUI.toast('图表样式：'+(mc.style==='area'?'面积':'K线'))};
+  $('#pm-fc',p).onclick=()=>{const order=['auto','short','long','off'];mc.fc=order[(order.indexOf(mc.fc)+1)%4];ctlMarket();mc.loadMarks();mc.draw();FCUI.closeSheet();openPageMenu()};
+  $('#pm-marks',p).onclick=()=>{mc.showMarks=!mc.showMarks;ctlMarket();mc.loadMarks();mc.draw();FCUI.closeSheet();FCUI.toast(mc.showMarks?'已显示历史判断':'已隐藏历史判断')};
+  $('#pm-syms',p).onclick=()=>{FCUI.closeSheet();openSymbolSheet()};
+ }else if(v==='position'){
+  const p=FCUI.sheet('仓位',`
+   <button class="fc-menu-item" id="pm-trade">下单<span>›</span></button>
+   <button class="fc-menu-item" id="pm-acct">账户切换<span>${S.acctAcct==='futures'?'合约':'现货'} ›</span></button>
+   <button class="fc-menu-item" id="pm-reset">重置本金<span>›</span></button>`);
+  $('#pm-trade',p).onclick=()=>{FCUI.closeSheet();const d=$('#tradeDet');if(d){d.open=true;d.scrollIntoView({behavior:'smooth',block:'start'})}else FCUI.toast('下单面板未就绪')};
+  $('#pm-acct',p).onclick=()=>{FCUI.closeSheet();S.acctAcct=S.acctAcct==='futures'?'spot':'futures';S.acctSig=null;renderAcct();FCUI.toast('已切换到'+(S.acctAcct==='futures'?'合约':'现货')+'账户')};
+  $('#pm-reset',p).onclick=()=>{FCUI.closeSheet();const W=(((S.state||{}).myacct||{})[S.acctAcct]||{});openResetSheet(W.principal||10000)};
+ }else{
+  const p=FCUI.sheet('消息',`
+   <button class="fc-menu-item" id="pm-read">全部标为已读<span>›</span></button>
+   <button class="fc-menu-item" id="pm-snooze">静默设置<span>›</span></button>
+   <button class="fc-menu-item" id="pm-news">新闻来源管理<span>›</span></button>`);
+  $('#pm-read',p).onclick=async()=>{FCUI.closeSheet();try{const al=await api('/api/alerts?limit=30');let n=0;for(const ev of (al.events||[])){if(ev.id&&!ev.acked){await postJSON('/api/alerts/ack',{type:ev.type,key:ev.key,direction:ev.direction});n++}}FCUI.toast(n?('已确认 '+n+' 条'):'没有待确认的提醒');renderAlerts(true)}catch(e){FCUI.toast('操作失败：'+e.message)}};
+  $('#pm-snooze',p).onclick=()=>{const q=FCUI.sheet('静默设置',`<button class="fc-menu-item" data-sn="15">静默 15 分钟<span>›</span></button><button class="fc-menu-item" data-sn="60">静默 1 小时<span>›</span></button><button class="fc-menu-item" data-sn="360">静默 6 小时<span>›</span></button><button class="fc-menu-item" data-sn="0">取消静默<span>›</span></button><p class="muted" style="color:var(--mu)">静默期间普通提醒不再推送，重要事件仍会推送。</p>`);
+   q.querySelectorAll('[data-sn]').forEach(b=>b.onclick=()=>{postJSON('/api/settings/snooze-all',{minutes:+b.dataset.sn}).then(()=>{FCUI.closeSheet();FCUI.toast(+b.dataset.sn>0?('已静默 '+b.dataset.sn+' 分钟'):'已取消静默')}).catch(e=>FCUI.toast('保存失败：'+e.message))})};
+  $('#pm-news',p).onclick=()=>{const srcs=((S.state||{}).news||{}).sources||{};FCUI.sheet('新闻来源',Object.entries(srcs).map(([k,v2])=>`<div class="fc-row"><div class="grow">${k}</div><b>${v2.ok?'正常':'异常'}</b></div>`).join('')+`<p class="muted" style="color:var(--mu)">来源开关在服务端配置中维护，本页显示各来源当前状态。</p>`)};
+ }
+}
+
+FCUI.init({onRefresh:doRefresh,settings:SETTINGS_DEFS,statusShort:()=>S._tgTxt||'',onWhaleManage:openWhaleManage,onChain:()=>openChainSheet(),onAccount:openAccountSheet,onStatus:openStatusSheet,statusHTML:()=>`状态：${S._phaseTxt||'—'}<br>电报：${S._tgTxt||'—'}<br>连接：${S._modeTxt||'本机'}`});
+$('#globalMenu').onclick=openGlobalMenu;
+$('#pageMenu').onclick=openPageMenu;
+const _ce=$('#chainEntry');if(_ce)_ce.onclick=openChainSheet;
 mc.load();loadStats();poll();whoami();
 setInterval(poll,5000);setInterval(()=>{if(!document.hidden)mc.tail()},5000);setInterval(()=>(S.mtop!=='BTCUSDT'&&S.mtop!=='ETHUSDT')&&sc.tail(),20000);setInterval(()=>mc.load(),300000);setInterval(loadStats,300000);setInterval(()=>mc.loadMarks(),60000);
 setInterval(()=>S.hist&&loadHist(true),60000);window.addEventListener('resize',()=>{mc.draw();sc.draw();if(S.state&&S.state.myacct)renderAcct()});

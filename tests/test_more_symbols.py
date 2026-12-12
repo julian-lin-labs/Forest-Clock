@@ -95,7 +95,7 @@ def _digest_engine_with_sol(monkeypatch):
     monkeypatch.setattr(ds, "SHORT", {"SOLUSDT": "SOL"})
     e = Engine.__new__(Engine)
     e.lock = threading.RLock()
-    e.prices = {}
+    e.prices = {"SOLUSDT": {"price": 150.0, "chg_pct": 1.2, "ts": 0}}
     e.stock_q = {}
     e._sl = []
     e.stock_list = lambda: []
@@ -114,7 +114,7 @@ def _digest_engine_with_sol(monkeypatch):
 
 def test_digest_uses_configured_symbols(monkeypatch):
     out = _digest_engine_with_sol(monkeypatch).digest()
-    assert "SOL" in out and "校准后" in out
+    assert "SOL 150 美元" in out and "偏向看多" in out  # 第三版模板：价格板块含配置标的，展望用首标的预测
 
 
 def test_frontend_builds_symbols_from_state_config():
