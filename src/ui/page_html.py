@@ -40,6 +40,9 @@ table{width:100%;border-collapse:collapse;font-size:12.5px}th,td{padding:5px 6px
 .warn{background:#fff7e0;color:#7a5b00;border:1px solid #f1d98a;padding:7px 11px;border-radius:10px;margin:8px 0;font-size:13px}
 @media(prefers-color-scheme:dark){.warn{background:#2a2410;color:#e8cf7a;border-color:#4a3f17}}
 select,.btn{border:1px solid var(--bd);background:var(--card);color:var(--fg);border-radius:8px;padding:5px 9px;font:inherit}.btn{cursor:pointer;text-decoration:none;display:inline-block}
+.ait{padding:8px 0;border-top:1px solid var(--bd);font-size:13px;line-height:1.5}.abtn{min-height:44px;padding:8px 16px;margin:6px 6px 0 0}.bigbtn{min-height:44px;padding:10px 18px}
+button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--ac);outline-offset:2px}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 .sg{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}.sc{border:1px solid var(--bd);border-radius:12px;padding:10px;cursor:pointer;background:var(--card)}.sc.on{border-color:var(--ac);box-shadow:0 0 0 1px var(--ac)}
 .sc b{font-size:15px}.sc svg{width:100%;height:34px;display:block;margin-top:4px}
 .bnav{display:none}
@@ -190,6 +193,13 @@ table td,table th{padding:6px 7px}
 <div class="view" id="v-news">
  <div class="card news"><h2>金融资讯 <span class="seg" id="nf"></span></h2><div id="hl"></div><div id="news"></div><div class="sub" id="src"></div></div>
 </div>
+
+<div class="view" id="v-alerts">
+ <div class="card"><h2>健康状态</h2><div id="ahealth" class="sub">加载中…</div></div>
+ <div class="card"><h2>告警列表</h2><div id="aalerts" class="sub">加载中…</div>
+  <div class="row" style="margin-bottom:0"><button class="btn bigbtn" id="arefresh" aria-label="刷新健康、告警与风险数据">⟳ 刷新</button><span class="sub" id="asum"></span></div></div>
+ <div class="card"><h2>账户风险（只读）</h2><div id="arisk" class="sub">加载中…</div></div>
+</div>
 </div>
 <div class="bnav" id="bnav"></div>
 
@@ -265,12 +275,13 @@ const mc=new Chart($('#cv'),{mode:'time',sym:'BTCUSDT',range:'24h',url:(c,t)=>`/
 const sc=new Chart($('#cv2'),{mode:'index',sym:'NVDA',range:'1d',url:(c,t)=>`/api/sklines?symbol=${c.sym}&range=${c.range}${t?'&tail='+t:''}`});
 
 /* ---------- 导航 ---------- */
-const VIEWS=[['market','行情','📈'],['pos','仓位','💼'],['news','新闻','📰']];
-function nav(){const cur=(location.hash||'#market').slice(1);const v=['market','pos','news'].includes(cur)?cur:'market';
- ['market','pos','news'].forEach(x=>$('#v-'+x).classList.toggle('on',x===v));
+const VIEWS=[['market','行情','📈'],['pos','仓位','💼'],['alerts','告警','🚨'],['news','新闻','📰']];
+function nav(){const cur=(location.hash||'#market').slice(1);const v=['market','pos','alerts','news'].includes(cur)?cur:'market';
+ ['market','pos','alerts','news'].forEach(x=>$('#v-'+x).classList.toggle('on',x===v));
  $('#nav').replaceChildren(...VIEWS.map(x=>h('a',{href:'#'+x[0],class:x[0]===v?'on':''},x[1])));
  $('#bnav').replaceChildren(...VIEWS.map(x=>h('a',{href:'#'+x[0],class:x[0]===v?'on':''},h('i',{},x[2]),x[1])));
- if(v==='market'){setTimeout(()=>{mc.draw();if(S.mtop==='stock')sc.draw()},0)}}
+ if(v==='market'){setTimeout(()=>{mc.draw();if(S.mtop==='stock')sc.draw()},0)}
+ if(v==='alerts')renderAlerts(true)}
 window.addEventListener('hashchange',nav);
 
 /* ---------- 行情页 ---------- */
@@ -420,7 +431,7 @@ function renderWhaleList(){
       style:sel?'background:var(--hl,rgba(255,255,255,.08))':''},
      h('td',{class:'sub',title:a.address},short),
      h('td',{},
-       edLabel===a.address ? h('div',{},
+       S.whaleEditLabel===a.address ? h('div',{},
          h('input',{class:'inp',type:'text',value:a.label||'',style:'width:110px;padding:2px 4px;font-size:11px',
            onblur:e=>{watchWhaleCfg(a.address,{label:e.target.value.trim()});S.whaleEditLabel=null;renderWhaleList()}}),
          h('button',{class:'btn',style:'font-size:11px;padding:1px 6px;margin-left:4px',onclick:e=>{e.stopPropagation();S.whaleEditLabel=null;renderWhaleList()}},'取消')) :
@@ -497,6 +508,27 @@ async function renderRisk(){try{const r=await api('/api/risk');const b=$('#riskb
  for(const p of r.manual_positions)lines.push(h('div',{},'手动'+(p.account==='futures'?'合约':'现货')+' '+p.sym+'：'+(p.side>0?'多':'空')+' '+fmt(p.qty,4)+' · 保证金 '+fmt(p.margin,2)+' U · 强平距离 '+(p.liq_distance_pct==null?'—':pct(p.liq_distance_pct))+' · 资金费预估 '+(p.funding_est_8h==null?'—':sg(p.funding_est_8h,2)+' U')));
  lines.push(h('div',{class:'sub'},r.sources.map(s=>s.name+'：'+s.detail).join('；')));
  b.replaceChildren(...lines)}catch(e){const b=$('#riskbody');if(b)b.textContent='风险数据加载失败：'+e.message}}
+async function alertAct(act,ev){try{const j=await postJSON('/api/alerts/'+act,{type:ev.type,key:ev.key,direction:ev.direction,minutes:60});
+ if(j.error)throw new Error(j.error);S._alertsAt=0;renderAlerts(true)}catch(e){warn('告警操作失败：'+e.message)}}
+async function renderAlerts(force){const now=Date.now();if(!force&&S._alertsAt&&now-S._alertsAt<15000)return;S._alertsAt=now;
+ const box=$('#aalerts');if(!box)return;
+ try{const [hl,al,rk]=await Promise.all([api('/api/health'),api('/api/alerts?limit=30'),api('/api/risk')]);
+  const hs=Object.values(hl.health||{}),bad=hs.filter(v=>!v.ok);
+  $('#ahealth').replaceChildren(h('div',{},h('span',{class:'chip '+(bad.length?'bad':'ok')},bad.length?'异常 '+bad.length+' 项':'全部正常'),h('span',{class:'sub'},' 阶段 '+(hl.phase||'—')+' · 上次周期 '+(hl.last_cycle?tm(hl.last_cycle*1000):'—'))),
+   ...Object.entries(hl.health||{}).map(([k,v])=>h('div',{},h('span',{class:'t'+(v.ok?'':' bad')},v.status||'?'),k+'：'+(v.err||'正常'))));
+  const evs=al.events||[];$('#asum').textContent=evs.length?('最近 '+evs.length+' 条'):'';
+  if(!evs.length)box.replaceChildren(h('div',{class:'sub'},'暂无告警事件记录'));
+  else box.replaceChildren(...evs.map(ev=>{
+   const btns=[h('button',{class:'btn abtn','aria-label':'确认告警 '+ev.key,onclick:()=>alertAct('ack',ev)},'✓ 确认'),h('button',{class:'btn abtn','aria-label':'静默此告警 60 分钟',onclick:()=>alertAct('snooze',ev)},'🔕 静默60分')];
+   if(ev.acked||ev.snoozed)btns.push(h('button',{class:'btn abtn','aria-label':'清除确认与静默，恢复推送',onclick:()=>alertAct('clear',ev)},'恢复推送'));
+   return h('div',{class:'ait'},h('div',{},h('span',{class:'t'+(ev.importance==='critical'?' bad':'')},ev.type),h('span',{class:'sub'},tm(ev.ts,true)+' · '+ev.key+(ev.suppressed?' · 已抑制推送':'')+(ev.acked?' · 已确认':'')+(ev.snoozed?' · 静默中':''))),h('div',{},ev.summary||''),h('div',{},...btns))}));
+  const rb=$('#arisk');
+  rb.replaceChildren(h('div',{},h('span',{class:'chip '+(rk.stale?'bad':'ok')},rk.stale?'数据可能过期':'数据新鲜'),h('span',{class:'sub'},' as_of '+(rk.as_of||'—'))),
+   h('div',{},'模拟名义 '+fmt(rk.totals.sim_notional,0)+' U · 浮盈 '+fmt(rk.totals.sim_upnl,2)+' U · 资金费预估(8h) '+(rk.totals.funding_est_8h_total==null?'—':sg(rk.totals.funding_est_8h_total,2)+' U')),
+   ...rk.sim_positions.filter(p=>p.side).map(p=>h('div',{},p.key+'：'+(p.side>0?'多':'空')+' 名义 '+fmt(p.notional,0)+' U · 止损距离 '+(p.stop_distance_pct==null?'—（无止损）':fmt(p.stop_distance_pct,2)+'%'))),
+   ...rk.manual_positions.filter(p=>p.account==='futures').map(p=>h('div',{},'手动合约 '+p.sym+'：保证金 '+fmt(p.margin,2)+' U · 强平距离 '+(p.liq_distance_pct==null?'—':fmt(p.liq_distance_pct,2)+'%'))));
+ }catch(e){box.replaceChildren(h('div',{class:'sub'},'告警数据加载失败：'+e.message))}}
+$('#arefresh').onclick=()=>renderAlerts(true);
 function renderTrades(){const rows=S.trades||[],shown=S.trAll?rows:rows.slice(0,5);
  $('#trades').replaceChildren(h('tr',{},...['时间','仓位','方向','开仓','平仓','净盈亏','原因','持有'].map(x=>h('th',{},x))),...shown.map(t=>h('tr',{},h('td',{},tm(t.ts,true)),h('td',{},KEYN[t.k]),h('td',{},t.side>0?'多':'空'),h('td',{},fmt(t.entry)),h('td',{},fmt(t.exit)),h('td',{class:cls(t.pnl)},sg(t.pnl)+' U'),h('td',{},t.reason),h('td',{},fmt(t.held_h,1)+'h'))));
  $('#trsum').textContent=rows.length?('共 '+rows.length+' 笔'):'';
@@ -661,7 +693,7 @@ function renderTop(){const st=S.state;if(!st)return;const errs=Object.entries(st
  $('#cPhase').textContent=st.status.phase+(st.status.last_cycle?' · 预测 '+tm(st.status.last_cycle*1000):'');
  const t=st.telegram,c=$('#cTg');c.className='chip '+(t.enabled&&!t.err?'ok':t.enabled?'bad':'');c.textContent=t.enabled?(t.err?'电报异常':'电报已连接'):'电报未配置'}
 async function poll(){try{S.state=await api('/api/state');renderTop();renderWhaleList();if(S.whaleSel)renderWhaleAddr(S.whaleSel,'w'+S.whaleSel.slice(-4));renderChain();const v=(location.hash||'#market').slice(1);
- if(v==='market'){$('#monsum').textContent='巨鲸实时持仓 · 链上变动实时推送';renderMarket()}else if(v==='pos'){renderPos()}else if(v==='news'){renderNews()}}catch(e){warn('状态获取失败：'+e.message)}}
+ if(v==='market'){$('#monsum').textContent='巨鲸实时持仓 · 链上变动实时推送';renderMarket()}else if(v==='pos'){renderPos()}else if(v==='alerts'){renderAlerts(false)}else if(v==='news'){renderNews()}}catch(e){warn('状态获取失败：'+e.message)}}
 async function whoami(){try{const w=await api('/api/whoami');const c=$('#cAcc');c.textContent=w.mode==='tailscale'?'Tailscale'+(w.user?' · '+w.user.split('@')[0]:''):'本机';c.className='chip ok'}catch(e){$('#cAcc').textContent='连接异常';$('#cAcc').className='chip bad'}}
 async function ping(){const c=$('#cAcc'),t0=performance.now();try{const r=await fetch('/api/ping',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({t:Date.now()})}),j=await r.json();if(!r.ok)throw new Error(j.error||r.status);
  c.textContent=(j.mode==='tailscale'?'Tailscale':'本机')+' ✓ '+Math.round(performance.now()-t0)+'ms'}catch(e){c.textContent='测试失败：'+e.message;c.className='chip bad'}}
