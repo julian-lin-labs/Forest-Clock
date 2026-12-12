@@ -1,8 +1,10 @@
 """巨鲸监控器的 per-instance 门槛与摘要限量测试（巨鲸3号 NMTD 高频多资产场景）。"""
 from __future__ import annotations
 
+import pytest
+
 import ui.whale as whale_mod
-from ui.whale import HyperliquidWhale
+from ui.whale import HyperliquidWhale, format_event
 
 
 def test_whale_label_normalization():
@@ -121,11 +123,57 @@ def test_平仓事件从_fills_取成交价而非_0():
     assert abs(e["delta_usd"] - 51500.0) < 1e-6, e
     assert e["entry_px"] != 0.0 and e["delta_usd"] != 0.0, e
 
-    # 取不到反向成交时，回退到开仓价
+    # 取不到反向成交且无现价/上一 mark 时：成交价为未知（None），禁止用开仓价或 0.0 冒充
     w._prev_positions = {"ETH": 4.0}
     events2 = w._detect_change([{"coin": "ETH", "szi": 0.0, "side": "多", "entry_px": 3000.0,
                                  "leverage": 5, "leverage_type": "cross", "upnl": 0.0,
                                  "liq_px": None, "notional": 0.0}], [])
     assert len(events2) == 1, events2
-    assert events2[0]["entry_px"] == 3000.0, events2
-    assert events2[0]["delta_usd"] == abs(0.0 - 4.0) * 3000.0, events2
+    assert events2[0]["entry_px"] is None and events2[0]["close_px"] is None, events2
+    assert events2[0]["pnl_est"] is None and events2[0]["delta_usd"] == 0.0, events2
+
+
+def _absent_close_event(w, fills, marks=None):
+    """模拟两轮 _tick 的 _prev 刷新，返回确认轮的平仓事件。"""
+    positions1: list[dict] = []
+    w._detect_change(positions1, fills, marks)  # 首轮消失：注入 stub 不报
+    w._prev_positions = {p["coin"]: {"szi": p["szi"], "entry_px": p.get("entry_px"),
+                                     "open_avg_px": p.get("open_avg_px"), "mark_px": p.get("mark_px")}
+                         for p in positions1}
+    events = w._detect_change([], fills, marks)
+    closes = [e for e in events if e["kind"] == "平仓"]
+    assert len(closes) == 1, events
+    return closes[0]
+
+
+def test_absent_close_uses_close_fills_and_pnl_sign():
+    """整仓消失路径（bug 原路径）：Close Short 成交价 90 平空单 @100 → 估算盈利 +100。"""
+    w = HyperliquidWhale(address="0x0", label="测试")
+    w._prev_positions = {"SOL": {"szi": -10.0, "entry_px": 100.0, "mark_px": 95.0}}
+    fills = [{"coin": "SOL", "dir": "Close Short", "px": 90.0, "sz": "10", "time": 2000}]
+    e = _absent_close_event(w, fills)
+    assert e["close_px"] == 90.0 and e["entry_px"] == 90.0
+    assert e["pnl_basis"] == "fills_close"
+    assert e["pnl_est"] == pytest.approx(100.0)  # (90-100)*10*(-1)
+    assert e["delta_usd"] == pytest.approx(900.0)
+    text = format_event(e)
+    assert "成交价 90.00｜" in text and "平仓估算盈亏 +100" in text
+
+
+def test_absent_close_fallbacks_mark_then_prev_then_unknown():
+    # 无 fills → 本轮现价
+    w = HyperliquidWhale(address="0x0", label="测试")
+    w._prev_positions = {"SOL": {"szi": -10.0, "entry_px": 100.0, "mark_px": 95.0}}
+    e = _absent_close_event(w, [], marks={"SOL": 92.0})
+    assert e["close_px"] == 92.0 and e["pnl_basis"] == "mark_now" and e["pnl_est"] == pytest.approx(80.0)
+    # 无 fills 无现价 → 上一快照 mark
+    w2 = HyperliquidWhale(address="0x0", label="测试")
+    w2._prev_positions = {"SOL": {"szi": -10.0, "entry_px": 100.0, "mark_px": 95.0}}
+    e2 = _absent_close_event(w2, [], marks=None)
+    assert e2["close_px"] == 95.0 and e2["pnl_basis"] == "prev_mark"
+    # 全无 → 未知（禁止 0.00）
+    w3 = HyperliquidWhale(address="0x0", label="测试")
+    w3._prev_positions = {"SOL": {"szi": -10.0, "entry_px": 100.0, "mark_px": None}}
+    e3 = _absent_close_event(w3, [], marks=None)
+    assert e3["close_px"] is None and e3["pnl_est"] is None
+    assert "成交价 未知" in format_event(e3)

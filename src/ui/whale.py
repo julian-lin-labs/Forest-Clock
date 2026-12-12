@@ -71,7 +71,7 @@ class HyperliquidWhale:
         self._stop = threading.Event()
         self.snapshot: dict = {"ok": False, "positions": [], "ts": 0}
         self.last_change: dict = {}        # coin -> 最近变动信息
-        self._prev_positions: dict[str, float] = {}   # coin -> szi（上次快照，用于对比）
+        self._prev_positions: dict[str, object] = {}   # coin -> 上一快照完整信息 dict（或 float szi 兼容旧测试）
         self._primed = False               # 首轮只登记不推送（避免重启后把既有持仓误报为「新开仓」）
         self._absent_streak: dict[str, int] = {}  # 仓位从列表消失的连续轮次（≥2 才确认平仓，防接口抖动误报）
         self._xyz_baseline_adjusted = bool(xyz_baseline_adjusted)
@@ -189,7 +189,58 @@ class HyperliquidWhale:
 
     # ---------- 异动检测 ----------
 
-    def _detect_change(self, positions: list[dict], fills: list[dict]) -> list[dict]:
+    def _fetch_marks(self) -> dict:
+        """现价表（主 dex + xyz dex 的 allMids），失败返回已得部分/空表，绝不抛错。"""
+        marks: dict[str, float] = {}
+        for body in ({"type": "allMids"}, {"type": "allMids", "dex": "xyz"}):
+            try:
+                d = _post(body, timeout=10) or {}
+                for k, v in d.items():
+                    try:
+                        marks[k] = float(v)
+                    except (TypeError, ValueError):
+                        pass
+            except Exception:
+                pass
+        return marks
+
+    @staticmethod
+    def _prev_szi(prev) -> float:
+        return float(prev.get("szi") or 0) if isinstance(prev, dict) else float(prev or 0)
+
+    @staticmethod
+    def _prev_get(prev, name):
+        return prev.get(name) if isinstance(prev, dict) else None
+
+    def _close_price(self, fills: list[dict], coin: str, prev_szi: float, marks, prev):
+        """平仓成交价优先级：本仓位平仓成交(Close *)加权均价 → 反向开仓成交(旧口径兜底)
+        → 检测时现价(mark) → 上一快照 mark；全无返回 (None, 'unknown')，禁止 0.0 冒充。"""
+        want_dir = "Close Long" if prev_szi > 0 else "Close Short"
+        bucket: dict[int, dict] = {}
+        for f in fills:
+            if f.get("coin") != coin or f.get("dir") != want_dir:
+                continue
+            sec = int(f.get("time", 0)) // 1000
+            px, sz = float(f.get("px") or 0), abs(float(f.get("sz") or 0))
+            b = bucket.setdefault(sec, {"ts_ms": int(f.get("time", 0)), "px_sz": 0.0, "sz_sum": 0.0})
+            b["px_sz"] += px * sz
+            b["sz_sum"] += sz
+        if bucket:
+            latest = max(bucket.values(), key=lambda b: b["ts_ms"])
+            if latest["sz_sum"]:
+                return round(latest["px_sz"] / latest["sz_sum"], 6), "fills_close"
+        opp_side = "空" if prev_szi > 0 else "多"
+        info = self._open_time_for(fills, coin, opp_side)
+        if info and info.get("open_sz", 0) > 0:
+            return info["avg_px"], "fills_open_opposite"
+        if marks and marks.get(coin):
+            return marks[coin], "mark_now"
+        pm = self._prev_get(prev, "mark_px")
+        if pm:
+            return pm, "prev_mark"
+        return None, "unknown"
+
+    def _detect_change(self, positions: list[dict], fills: list[dict], marks: dict | None = None) -> list[dict]:
         """对比前后 szi，识别新开仓/平仓/方向反转/增减仓；仅返回超阈值的有效异动。
 
         平仓/方向反转时，成交价从同币种最近的反向成交（fills）按量加权取均价；
@@ -199,7 +250,9 @@ class HyperliquidWhale:
         events = []
         for coin, p in cur.items():
             self._absent_streak.pop(coin, None)
-            prev = self._prev_positions.get(coin, 0.0)
+            prev_raw = self._prev_positions.get(coin, 0.0)
+            prev = self._prev_szi(prev_raw)
+            prev_entry = self._prev_get(prev_raw, "open_avg_px") or self._prev_get(prev_raw, "entry_px")
             delta = p["szi"] - prev
             if abs(delta) * p["entry_px"] < self.move_threshold_usd:
                 continue  # 低于门槛：碎单/资金费变动，忽略
@@ -212,17 +265,24 @@ class HyperliquidWhale:
             else:
                 kind = "加仓" if abs(p["szi"]) > abs(prev) else "减仓"
             entry_px = p["entry_px"]
+            close_px = None
+            pnl_est = None
+            pnl_basis = None
             if kind in ("平仓", "方向反转"):
-                info = self._open_time_for(fills, coin, "多" if p["side"] == "空" else "空")
-                if info and info.get("open_sz", 0) > 0:
-                    entry_px = info["avg_px"]
+                close_px, pnl_basis = self._close_price(fills, coin, prev, marks, prev_raw)
+                entry_px = close_px
+                if close_px is not None and prev_entry:
+                    pnl_est = round((close_px - prev_entry) * abs(prev) * (1 if prev > 0 else -1), 2)
             events.append({"kind": kind, "coin": coin, "side": p["side"], "label": self.label,
                            "szi": p["szi"], "prev_szi": prev, "delta_szi": delta,
-                           "entry_px": entry_px, "notional": p["notional"],
+                           "entry_px": entry_px, "close_px": close_px, "pnl_est": pnl_est,
+                           "pnl_basis": pnl_basis,
+                           "notional": p["notional"],
                            "leverage": p.get("leverage"), "upnl": p.get("upnl", 0.0),
                            "liq_px": p.get("liq_px"),
-                           "delta_usd": abs(delta) * entry_px, "ts": time.time()})
-        for coin, prev in self._prev_positions.items():
+                           "delta_usd": abs(delta) * entry_px if entry_px else 0.0, "ts": time.time()})
+        for coin, prev_raw in self._prev_positions.items():
+            prev = self._prev_szi(prev_raw)
             if coin not in cur and prev != 0:
                 streak = self._absent_streak.get(coin, 0) + 1
                 self._absent_streak[coin] = streak
@@ -230,15 +290,24 @@ class HyperliquidWhale:
                     # 从列表消失首轮：疑似接口抖动（xyz dex 空返回等），注入上一仓位 stub 保持
                     # _prev 与快照，下一轮仍缺失才确认平仓（延迟一轮 20s，换取不误报）。
                     positions.append({"coin": coin, "szi": prev, "side": "多" if prev > 0 else "空",
-                                      "entry_px": 0.0, "leverage": None, "leverage_type": "",
-                                      "upnl": 0.0, "liq_px": None, "notional": 0.0})
+                                      "entry_px": self._prev_get(prev_raw, "entry_px") or 0.0,
+                                      "open_avg_px": self._prev_get(prev_raw, "open_avg_px"),
+                                      "mark_px": self._prev_get(prev_raw, "mark_px"),
+                                      "leverage": self._prev_get(prev_raw, "leverage"),
+                                      "leverage_type": "", "upnl": 0.0, "liq_px": None,
+                                      "notional": abs(prev) * (self._prev_get(prev_raw, "entry_px") or 0.0)})
                     continue
                 self._absent_streak.pop(coin, None)
-                info = self._open_time_for(fills, coin, "多" if cur.get(coin, {}).get("side") == "空" else "空") if coin in cur else None
-                close_px = info["avg_px"] if (info and info.get("open_sz", 0) > 0) else 0.0
+                # 整仓消失路径：成交价 fills 反向成交 → 本轮现价 → 上一快照 mark；禁止 0.00（bug 根因恒 None 分支已改）
+                close_px, pnl_basis = self._close_price(fills, coin, prev, marks, prev_raw)
+                prev_entry = self._prev_get(prev_raw, "open_avg_px") or self._prev_get(prev_raw, "entry_px")
+                pnl_est = (round((close_px - prev_entry) * abs(prev) * (1 if prev > 0 else -1), 2)
+                           if close_px is not None and prev_entry else None)
                 events.append({"kind": "平仓", "coin": coin, "side": "-", "label": self.label,
                                "szi": 0.0, "prev_szi": prev, "delta_szi": -prev, "entry_px": close_px,
-                               "notional": 0.0, "delta_usd": abs(prev) * close_px, "ts": time.time()})
+                               "close_px": close_px, "pnl_est": pnl_est, "pnl_basis": pnl_basis,
+                               "notional": 0.0, "delta_usd": abs(prev) * close_px if close_px else 0.0,
+                               "ts": time.time()})
         return events
 
     # ---------- 主循环 ----------
@@ -247,23 +316,30 @@ class HyperliquidWhale:
         try:
             state = self._fetch_state()
             fills = self._fetch_fills()
+            marks = self._fetch_marks()
         except Exception as e:
             return False, f"{type(e).__name__}: {str(e)[:80]}"
         with self._lock:
             for p in state["positions"]:
+                if p["coin"] in marks:
+                    p["mark_px"] = marks[p["coin"]]
                 info = self._open_time_for(fills, p["coin"], p["side"])
                 if info:
                     p["open_ms"] = info["open_ms"]
                     p["open_avg_px"] = info["avg_px"]
             first = not self._primed
-            events = self._detect_change(state["positions"], fills)
+            events = self._detect_change(state["positions"], fills, marks)
             # 事件时间用真实开/加仓成交时间（有则用），否则用采集时刻
             now_s = time.time()
             open_ms_map = {p["coin"]: p.get("open_ms") for p in state["positions"]}
             for e in events:
                 e["ts"] = (open_ms_map.get(e["coin"]) or int(now_s * 1000)) / 1000.0
                 e["trade_s"] = e["ts"]   # 明确：这是成交时间
-            self._prev_positions = {p["coin"]: p["szi"] for p in state["positions"]}
+            self._prev_positions = {p["coin"]: {
+                "szi": p["szi"], "entry_px": p.get("entry_px"),
+                "open_avg_px": p.get("open_avg_px"), "upnl": p.get("upnl"),
+                "mark_px": p.get("mark_px"), "leverage": p.get("leverage"),
+                "side": p.get("side")} for p in state["positions"]}
             self.snapshot = state
             if self.joined_account_value is None:
                 self.joined_account_value = state.get("account_value", 0)
@@ -363,10 +439,14 @@ def format_event(event: dict) -> str:
     upnl_s = f"{upnl:+,.0f}" if upnl is not None else "—"
     liq = event.get("liq_px")
     liq_s = f"｜强平 {liq:,.0f}" if liq else ""
+    epx = event.get("entry_px")
+    epx_s = f"{epx:,.2f}" if epx else "未知"
+    pnl = event.get("pnl_est")
+    pnl_s = f"｜平仓估算盈亏 {pnl:+,.0f} USDT（估算）" if pnl is not None else ""
     return (f"🐋 巨鲸关注：{label} · {event['kind']}\n"
             f"• {event['coin']} {event['side']}｜持仓 {event['prev_szi']:,.4f} → {event['szi']:,.4f}"
             f"（变动 ${event['delta_usd']:,.0f}）\n"
-            f"• 成交价 {event['entry_px']:,.2f}｜杠杆 {lev_s}｜浮动盈亏 {upnl_s} USDT{liq_s}\n"
+            f"• 成交价 {epx_s}｜杠杆 {lev_s}｜浮动盈亏 {upnl_s} USDT{liq_s}{pnl_s}\n"
             f"• 成交时间 {open_s}")
 
 
