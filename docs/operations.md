@@ -146,6 +146,11 @@ PYTHONPATH=src .venv/bin/python -m run_ingest \
 - 决策（julian 拍板）：标签含「噪音」的链上地址不再发邮件/电报、只落盘 `alert_events`（`suppressed:noise_label`）；所有链上事件低于金额门槛（`TB_CHAIN_PUSH_MIN_USD`，缺省 100,000 美元，按 `usd_at` 估值）不推送、只落盘（`suppressed:below_threshold`）；达门槛才推送并在文案标注美元估值，仍受告警中心 ack/snooze 门控（达门槛同时记为 critical 绕过静默）。
 - 整点摘要：当日（本地零点后）达门槛的非噪音链上变动汇总为一行「链上大额变动今日 N 笔，合计 ≈$X」，无则不提；明细仍在看板链上监控与 `chain_txs` 落盘可查。
 
+### 2.10 告警类型开关与降级口径（阶段 6 子项 1–2）
+
+- 告警级反馈：`scripts/run_alert_level_report.py` 用 `alert_events` 全量事件按类型×15m/1h/4h/24h 统计命中率/平均方向收益/二项显著性（含 Bonferroni），产出 `experiments/*_stage6_alertlevel_<hash>.{json,md}`；首份报告（hash `6e9fdd79`）全部样本不足，无一类型证实优势。
+- 决策见 `docs/decisions/2026-12-12_alert_downgrade.md`：六类统一纯播报口径（不宣称预测/命中率），类型级开关 `TB_ALERT_PUSH_<TYPE>=0`（FAST_MOVE/DIP/ROUND_LEVEL/NEWS/WHALE/CHAIN，缺省开）只落盘不推送；未来关停标准已预先登记（n≥100 且校正不显著/CI 上界<0.5）。
+
 ### 3. 备份与恢复说明
 
 需要备份的数据分两部分：

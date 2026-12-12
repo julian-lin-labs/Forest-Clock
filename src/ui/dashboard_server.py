@@ -160,6 +160,11 @@ ALERT_ACK_WINDOW_SEC = int(os.environ.get("TB_ALERT_ACK_WINDOW_SEC", "3600"))  #
 ALERT_TYPES = ("fast_move", "dip", "round_level", "news", "whale", "chain")
 ALERT_SNOOZE_MAX_MIN = 1440
 CHAIN_PUSH_MIN_USD = float(os.environ.get("TB_CHAIN_PUSH_MIN_USD", "100000"))  # 链上事件推送金额门槛（美元，阶段 5 排队项）
+
+
+def _alert_type_enabled(atype: str) -> bool:
+    """阶段 6 子项 2 的类型级开关：TB_ALERT_PUSH_<TYPE>=0 时该类只落盘不推送（默认开）。"""
+    return os.environ.get(f"TB_ALERT_PUSH_{atype.upper()}", "1") != "0"
 FEEDS = {
     "CoinDesk": "https://www.coindesk.com/arc/outboundfeeds/rss/",
     "Cointelegraph": "https://cointelegraph.com/rss",
@@ -1030,6 +1035,10 @@ class Engine:
         被门控抑制时**仍落盘**（channels=importance:*;suppressed:*），历史不丢、可回放核对。
         """
         imp = "critical" if critical else "normal"
+        if not _alert_type_enabled(atype):
+            self._record_alert_event(atype, key, direction, text[:120], symbol=symbol, price=price,
+                                     channels=f"importance:{imp};suppressed:disabled_by_config")
+            return
         reason = self._alert_suppression(atype, key, direction, critical)
         if reason:
             self._record_alert_event(atype, key, direction, text, symbol=symbol, price=price,
@@ -1630,6 +1639,10 @@ class Engine:
         wdir = _event_direction(event.get("side"))
         wcrit = abs(float(event.get("delta_usd") or 0)) >= 250_000
         wimp = "critical" if wcrit else "normal"
+        if not _alert_type_enabled("whale"):
+            self._record_alert_event("whale", wkey, wdir, text, symbol=event.get("coin"),
+                                     channels=f"importance:{wimp};suppressed:disabled_by_config")
+            return
         reason = self._alert_suppression("whale", wkey, wdir, wcrit)
         if reason:  # 子项 2 门控：抑制推送但仍落盘
             self._record_alert_event("whale", wkey, wdir, text, symbol=event.get("coin"),
@@ -1668,6 +1681,10 @@ class Engine:
         if cusd < CHAIN_PUSH_MIN_USD:
             self._record_alert_event("chain", ckey, None, text, symbol=event.get("asset"),
                                      channels=f"importance:{cimp};suppressed:below_threshold")
+            return
+        if not _alert_type_enabled("chain"):
+            self._record_alert_event("chain", ckey, None, text, symbol=event.get("asset"),
+                                     channels=f"importance:{cimp};suppressed:disabled_by_config")
             return
         reason = self._alert_suppression("chain", ckey, None, ccrit)
         if reason:  # 子项 2 门控：抑制推送但仍落盘
