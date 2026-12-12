@@ -159,6 +159,7 @@ ALERT_EVENT_RETENTION_DAYS = int(os.environ.get("TB_ALERT_EVENT_RETENTION_DAYS",
 ALERT_ACK_WINDOW_SEC = int(os.environ.get("TB_ALERT_ACK_WINDOW_SEC", "3600"))  # ack 后同 key 同方向重复推送抑制窗（秒，子项 2）
 ALERT_TYPES = ("fast_move", "dip", "round_level", "news", "whale", "chain")
 ALERT_SNOOZE_MAX_MIN = 1440
+CHAIN_PUSH_MIN_USD = float(os.environ.get("TB_CHAIN_PUSH_MIN_USD", "100000"))  # 链上事件推送金额门槛（美元，阶段 5 排队项）
 FEEDS = {
     "CoinDesk": "https://www.coindesk.com/arc/outboundfeeds/rss/",
     "Cointelegraph": "https://cointelegraph.com/rss",
@@ -1598,6 +1599,9 @@ class Engine:
                 whale = self.watchlist.get(w["address"])
                 if whale:
                     lines.append(whale.format_digest(zh))
+            _cline = self._chain_digest_line(zh)
+            if _cline:
+                lines.append(_cline)
             # 📈 关注股票 24 小时涨跌（仅列出 |涨跌| > STOCK_DIGEST_PCT，否则整段不出现）
             stock_hits = []
             for s in self.stock_list():
@@ -1653,8 +1657,18 @@ class Engine:
         """链上变动（噪音1）：营业时段发邮件 + 电报；夜间邮件静默。"""
         text = format_chain_event(event, DIGEST_LANG != "en")
         ckey = f"chain:{event.get('label','')}:{event.get('addr','')}"
-        ccrit = abs(float(event.get("usd_at") or 0)) >= 100_000
+        cusd = abs(float(event.get("usd_at") or 0))
+        ccrit = cusd >= CHAIN_PUSH_MIN_USD
         cimp = "critical" if ccrit else "normal"
+        # 排队项决策：噪音标签只落盘不推送；低于金额门槛只落盘不推送（均在告警中心门控之前，仍落 alert_events）
+        if "噪音" in str(event.get("label") or ""):
+            self._record_alert_event("chain", ckey, None, text, symbol=event.get("asset"),
+                                     channels=f"importance:{cimp};suppressed:noise_label")
+            return
+        if cusd < CHAIN_PUSH_MIN_USD:
+            self._record_alert_event("chain", ckey, None, text, symbol=event.get("asset"),
+                                     channels=f"importance:{cimp};suppressed:below_threshold")
+            return
         reason = self._alert_suppression("chain", ckey, None, ccrit)
         if reason:  # 子项 2 门控：抑制推送但仍落盘
             self._record_alert_event("chain", ckey, None, text, symbol=event.get("asset"),
@@ -1720,6 +1734,22 @@ class Engine:
                 return (f"{n} 短线与长线方向冲突，建议降低该标的仓位、等待信号一致。"
                         if zh else f"{n} short/long signals conflict; reduce exposure and wait for alignment.")
         return None
+
+    def _chain_digest_line(self, zh: bool = True) -> str | None:
+        """整点摘要链上一行：当日达门槛的大额变动汇总（噪音标签除外）；无则 None 不提。"""
+        try:
+            rows = self.chain.recent(200)
+        except Exception:
+            return None
+        today_start = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+        big = [r for r in rows if (r.get("ts") or 0) >= today_start
+               and abs(float(r.get("usd_at") or 0)) >= CHAIN_PUSH_MIN_USD
+               and "噪音" not in str(r.get("label") or "")]
+        if not big:
+            return None
+        total = sum(abs(float(r.get("usd_at") or 0)) for r in big)
+        return (f"• 🔗 链上大额变动今日 {len(big)} 笔，合计 ≈${total:,.0f}（明细见看板链上监控落盘）" if zh
+                else f"• 🔗 Large on-chain moves today: {len(big)}, ≈${total:,.0f} total")
 
     def _position_lines(self, zh: bool = True) -> tuple[list[str], float]:
         return _acct_position_lines(self.pos, self.prices, zh, POS_STOP_LOSS_U, POS_TAKE_PROFIT_U)

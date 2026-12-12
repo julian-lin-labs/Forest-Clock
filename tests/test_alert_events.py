@@ -118,10 +118,11 @@ def test_whale_and_chain_events_with_channel_results(tmp_path):
     e._on_chain_event({
         "ts": time.time(), "dir": "in", "chain": "eth", "asset": "ETH",
         "amount": 1.5, "addr": "0x1234567890abcdef", "label": "噪音1", "txhash": "abcd"})
-    assert len(emails) == 1
+    # 链上「噪音」标签：只落盘不推送（阶段 5 排队项门槛决策）
+    assert emails == []
     ev = _events(e)
     assert ev[-1]["type"] == "chain" and ev[-1]["direction"] is None
-    assert "attempted_resend_direct" in ev[-1]["channels"]
+    assert "suppressed:noise_label" in ev[-1]["channels"]
 
 
 def test_dnd_email_suppressed_recorded(tmp_path):
