@@ -317,7 +317,12 @@ class HyperliquidWhale:
         if not snap.get("ok") or not snap.get("positions"):
             return (title + "\n• 暂无持仓数据" if zh else title + "\n• No position data")
         lines = [title]
-        for p in snap["positions"]:
+        # 每地址最多列 5 条：BTC/ETH 优先，其余按名义价值降序；超出的标注未列示数（整点汇报防刷屏）
+        def _prio(p):
+            return {"BTC": 0, "ETH": 1}.get(p.get("coin"), 2)
+        ordered = sorted(snap["positions"], key=lambda p: (_prio(p), -(p.get("notional") or 0)))
+        shown = ordered[:5]
+        for p in shown:
             val = p["notional"]
             open_s = time.strftime("%m-%d %H:%M", time.localtime(p.get("open_ms", 0) / 1000)) if p.get("open_ms") else ("未知" if zh else "unknown")
             px = p.get("open_avg_px") or p["entry_px"]
@@ -334,6 +339,10 @@ class HyperliquidWhale:
                     f" | {p.get('leverage') or '-'}x"
                     f" | entry {px:,.2f} @ {open_s}"
                     f" | uPnL {p['upnl']:+,.0f}")
+        if len(ordered) > len(shown):
+            extra = len(ordered) - len(shown)
+            lines.append(f"• 另有 {extra} 条仓位未列示（仅列前5条，优先 BTC/ETH）" if zh
+                         else f"• +{extra} more positions not shown (top 5, BTC/ETH first)")
         return "\n".join(lines)
 
 def format_event(event: dict) -> str:

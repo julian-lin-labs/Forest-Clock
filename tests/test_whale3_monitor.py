@@ -39,7 +39,7 @@ def test_default_threshold_unaffected():
 
 
 def test_digest_lists_all_positions_uniformly():
-    """待遇一致：巨鲸3号整点摘要列全部仓位，不截断（旧 digest_limit 行为已移除）。"""
+    """待遇一致：≤5 条时巨鲸3号整点摘要列全部仓位（BTC/ETH 优先排序在子项内单独验证）。"""
     w = HyperliquidWhale(address="0x0", label="巨鲸3号")
     assert not hasattr(w, "digest_limit")
     w.snapshot = {
@@ -56,6 +56,27 @@ def test_digest_lists_all_positions_uniformly():
     for coin in ("AAA", "ETH", "BTC", "HYPE"):
         assert coin in text, coin
     assert "仅列前" not in text
+
+
+def test_digest_caps_five_prioritizing_btc_eth():
+    """整点汇报每地址最多 5 条：BTC/ETH 优先（即使名义最小），其余按名义降序，截断行标注条数。"""
+    w = HyperliquidWhale(address="0x0", label="巨鲸X")
+    w.snapshot = {"ok": True, "ts": 0, "positions": [
+        _pos("EEE", 1, 10.0, notional=60.0),
+        _pos("ETH", -1, 10.0, notional=2.0),
+        _pos("AAA", 1, 10.0, notional=100.0),
+        _pos("DDD", 1, 10.0, notional=70.0),
+        _pos("BTC", 1, 10.0, notional=1.0),
+        _pos("CCC", 1, 10.0, notional=80.0),
+        _pos("BBB", 1, 10.0, notional=90.0),
+    ]}
+    text = w.format_digest(zh=True)
+    assert text.index("BTC") < text.index("ETH") < text.index("AAA")
+    for coin in ("AAA", "BBB", "CCC"):
+        assert coin in text, coin
+    assert "DDD" not in text and "EEE" not in text
+    assert "另有 2 条仓位未列示" in text
+    assert text.count("• ") == 6  # 5 条仓位 + 1 行截断说明
 
 
 def test_whale3_threshold_defaults_differ_from_1_2():
