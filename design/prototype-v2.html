@@ -107,13 +107,11 @@ function closeSheet(){const s=document.getElementById('sheet');if(s)s.remove()}
 const sw=(l,on=true)=>`<div class="row"><div class="grow">${l}</div><label class="switch"><input type="checkbox" ${on?'checked':''}><i></i></label></div>`;
 document.getElementById('more').onclick=()=>{
  const w=sheet('更多',`
-  <button class="menu-item" id="m-refresh">刷新数据<span>›</span></button>
   <button class="menu-item" id="m-notify">通知设置<span>›</span></button>
   <button class="menu-item" id="m-whale">巨鲸管理<span>关注 · 门槛 · 移除 ›</span></button>
   <button class="menu-item" id="m-chain">链上地址<span>›</span></button>
   <button class="menu-item" id="m-account">模拟账户<span>重置本金 ›</span></button>
   <button class="menu-item" id="m-status">运行状态<span>电报已连接 ›</span></button>`);
- w.querySelector('#m-refresh').onclick=()=>{closeSheet();alert('已刷新（原型演示）')};
  w.querySelector('#m-notify').onclick=()=>sheet('通知设置',
   '<div class="group">行情提醒</div>'+['急涨急跌','回撤提醒','整数关口','快讯','巨鲸异动','链上变动'].map(l=>sw(l)).join('')+
   '<div class="group">每只巨鲸单独设置</div>'+whales.map(x=>`<button class="menu-item whale-set">${x.name}<span>电报 · 邮件 · 整点汇报 ›</span></button>`).join(''));
@@ -123,7 +121,20 @@ document.getElementById('more').onclick=()=>{
  w.querySelector('#m-status').onclick=()=>sheet('运行状态',
   '<div class="row"><div class="grow">服务</div><b>运行中</b></div><div class="row"><div class="grow">电报</div><b>已连接</b></div><div class="row"><div class="grow">上次预测</div><b>15:00</b></div>');
 };
-let y0=null;
-addEventListener('touchstart',e=>{if(scrollY===0)y0=e.touches[0].clientY},{passive:true});
-addEventListener('touchend',e=>{if(y0!==null&&e.changedTouches[0].clientY-y0>80)alert('下拉刷新（原型演示）');y0=null},{passive:true});
+/* iOS 肌肉记忆: 下拉刷新是唯一刷新方式, 菜单里不放刷新按钮。
+   跟手位移+阻尼, 过阈值松手触发, 菊花转圈, 完成后回弹。 */
+const ptr=document.createElement('div');
+ptr.innerHTML='<div class="ptr-spin"></div>';
+ptr.style.cssText='position:fixed;top:0;left:0;right:0;height:0;overflow:hidden;display:grid;place-items:center;z-index:25;pointer-events:none';
+document.head.insertAdjacentHTML('beforeend','<style>.ptr-spin{width:22px;height:22px;border-radius:50%;border:2.5px solid #d9dade;border-top-color:var(--brand);opacity:0}.ptr-spin.go{animation:ptrspin .7s linear infinite;opacity:1}@keyframes ptrspin{to{transform:rotate(360deg)}}</style>');
+document.body.appendChild(ptr);
+let y0=null,pulling=false;
+addEventListener('touchstart',e=>{if(scrollY===0){y0=e.touches[0].clientY;pulling=true}},{passive:true});
+addEventListener('touchmove',e=>{if(!pulling)return;const d=e.touches[0].clientY-y0;
+ if(d>0){ptr.style.height=Math.min(d*0.45,64)+'px';ptr.firstChild.style.opacity=Math.min(d/90,1);
+ ptr.firstChild.style.transform='rotate('+d*2.2+'deg)'}},{passive:true});
+addEventListener('touchend',e=>{if(!pulling)return;pulling=false;const d=e.changedTouches[0].clientY-y0;
+ if(d>90){ptr.style.height='52px';ptr.firstChild.classList.add('go');
+  setTimeout(()=>{ptr.style.height='0';ptr.firstChild.classList.remove('go')},900);/* 接真实刷新 */}
+ else ptr.style.height='0';y0=null},{passive:true});
 </script></body></html>
