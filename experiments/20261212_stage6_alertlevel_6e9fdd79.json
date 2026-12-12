@@ -1,0 +1,377 @@
+{
+  "as_of": "2026-12-12T04:39:00+00:00",
+  "cells": [
+    {
+      "alert_type": "chain",
+      "alpha_bonferroni": 0.00555556,
+      "hit_rate": null,
+      "hits": 0,
+      "horizon_min": 15,
+      "insufficient_sample": true,
+      "mean_signed_ret": null,
+      "n": 0,
+      "p_binom_two_sided": 1.0,
+      "significant_05": false,
+      "significant_bonferroni": false,
+      "unavailable_fwd_price": 0
+    },
+    {
+      "alert_type": "chain",
+      "alpha_bonferroni": 0.00555556,
+      "hit_rate": null,
+      "hits": 0,
+      "horizon_min": 60,
+      "insufficient_sample": true,
+      "mean_signed_ret": null,
+      "n": 0,
+      "p_binom_two_sided": 1.0,
+      "significant_05": false,
+      "significant_bonferroni": false,
+      "unavailable_fwd_price": 0
+    },
+    {
+      "alert_type": "chain",
+      "alpha_bonferroni": 0.00555556,
+      "hit_rate": null,
+      "hits": 0,
+      "horizon_min": 240,
+      "insufficient_sample": true,
+      "mean_signed_ret": null,
+      "n": 0,
+      "p_binom_two_sided": 1.0,
+      "significant_05": false,
+      "significant_bonferroni": false,
+      "unavailable_fwd_price": 0
+    },
+    {
+      "alert_type": "chain",
+      "alpha_bonferroni": 0.00555556,
+      "hit_rate": null,
+      "hits": 0,
+      "horizon_min": 1440,
+      "insufficient_sample": true,
+      "mean_signed_ret": null,
+      "n": 0,
+      "p_binom_two_sided": 1.0,
+      "significant_05": false,
+      "significant_bonferroni": false,
+      "unavailable_fwd_price": 0
+    },
+    {
+      "alert_type": "fast_move",
+      "alpha_bonferroni": 0.00555556,
+      "hit_rate": null,
+      "hits": 0,
+      "horizon_min": 15,
+      "insufficient_sample": true,
+      "mean_signed_ret": null,
+      "n": 0,
+      "p_binom_two_sided": 1.0,
+      "significant_05": false,
+      "significant_bonferroni": false,
+      "unavailable_fwd_price": 0
+    },
+    {
+      "alert_type": "fast_move",
+      "alpha_bonferroni": 0.00555556,
+      "hit_rate": null,
+      "hits": 0,
+      "horizon_min": 60,
+      "insufficient_sample": true,
+      "mean_signed_ret": null,
+      "n": 0,
+      "p_binom_two_sided": 1.0,
+      "significant_05": false,
+      "significant_bonferroni": false,
+      "unavailable_fwd_price": 0
+    },
+    {
+      "alert_type": "fast_move",
+      "alpha_bonferroni": 0.00555556,
+      "hit_rate": null,
+      "hits": 0,
+      "horizon_min": 240,
+      "insufficient_sample": true,
+      "mean_signed_ret": null,
+      "n": 0,
+      "p_binom_two_sided": 1.0,
+      "significant_05": false,
+      "significant_bonferroni": false,
+      "unavailable_fwd_price": 0
+    },
+    {
+      "alert_type": "fast_move",
+      "alpha_bonferroni": 0.00555556,
+      "hit_rate": null,
+      "hits": 0,
+      "horizon_min": 1440,
+      "insufficient_sample": true,
+      "mean_signed_ret": null,
+      "n": 0,
+      "p_binom_two_sided": 1.0,
+      "significant_05": false,
+      "significant_bonferroni": false,
+      "unavailable_fwd_price": 0
+    },
+    {
+      "alert_type": "news",
+      "alpha_bonferroni": 0.00555556,
+      "hit_rate": 0.5,
+      "hits": 1,
+      "horizon_min": 15,
+      "insufficient_sample": true,
+      "mean_signed_ret": 0.00023902,
+      "n": 2,
+      "p_binom_two_sided": 1.0,
+      "significant_05": false,
+      "significant_bonferroni": false,
+      "unavailable_fwd_price": 0
+    },
+    {
+      "alert_type": "news",
+      "alpha_bonferroni": 0.00555556,
+      "hit_rate": 1.0,
+      "hits": 2,
+      "horizon_min": 60,
+      "insufficient_sample": true,
+      "mean_signed_ret": 0.00299713,
+      "n": 2,
+      "p_binom_two_sided": 0.5,
+      "significant_05": false,
+      "significant_bonferroni": false,
+      "unavailable_fwd_price": 0
+    },
+    {
+      "alert_type": "news",
+      "alpha_bonferroni": 0.00555556,
+      "hit_rate": 0.5,
+      "hits": 1,
+      "horizon_min": 240,
+      "insufficient_sample": true,
+      "mean_signed_ret": 0.00280009,
+      "n": 2,
+      "p_binom_two_sided": 1.0,
+      "significant_05": false,
+      "significant_bonferroni": false,
+      "unavailable_fwd_price": 0
+    },
+    {
+      "alert_type": "news",
+      "alpha_bonferroni": 0.00555556,
+      "hit_rate": null,
+      "hits": 0,
+      "horizon_min": 1440,
+      "insufficient_sample": true,
+      "mean_signed_ret": null,
+      "n": 0,
+      "p_binom_two_sided": 1.0,
+      "significant_05": false,
+      "significant_bonferroni": false,
+      "unavailable_fwd_price": 2
+    },
+    {
+      "alert_type": "round_level",
+      "alpha_bonferroni": 0.00555556,
+      "hit_rate": 0.5,
+      "hits": 1,
+      "horizon_min": 15,
+      "insufficient_sample": true,
+      "mean_signed_ret": -0.00080162,
+      "n": 2,
+      "p_binom_two_sided": 1.0,
+      "significant_05": false,
+      "significant_bonferroni": false,
+      "unavailable_fwd_price": 0
+    },
+    {
+      "alert_type": "round_level",
+      "alpha_bonferroni": 0.00555556,
+      "hit_rate": 0.5,
+      "hits": 1,
+      "horizon_min": 60,
+      "insufficient_sample": true,
+      "mean_signed_ret": 0.00216526,
+      "n": 2,
+      "p_binom_two_sided": 1.0,
+      "significant_05": false,
+      "significant_bonferroni": false,
+      "unavailable_fwd_price": 0
+    },
+    {
+      "alert_type": "round_level",
+      "alpha_bonferroni": 0.00555556,
+      "hit_rate": 0.5,
+      "hits": 1,
+      "horizon_min": 240,
+      "insufficient_sample": true,
+      "mean_signed_ret": 0.00134067,
+      "n": 2,
+      "p_binom_two_sided": 1.0,
+      "significant_05": false,
+      "significant_bonferroni": false,
+      "unavailable_fwd_price": 0
+    },
+    {
+      "alert_type": "round_level",
+      "alpha_bonferroni": 0.00555556,
+      "hit_rate": null,
+      "hits": 0,
+      "horizon_min": 1440,
+      "insufficient_sample": true,
+      "mean_signed_ret": null,
+      "n": 0,
+      "p_binom_two_sided": 1.0,
+      "significant_05": false,
+      "significant_bonferroni": false,
+      "unavailable_fwd_price": 2
+    },
+    {
+      "alert_type": "whale",
+      "alpha_bonferroni": 0.00555556,
+      "hit_rate": 0.478261,
+      "hits": 11,
+      "horizon_min": 15,
+      "insufficient_sample": true,
+      "mean_signed_ret": 0.00023549,
+      "n": 23,
+      "p_binom_two_sided": 1.0,
+      "significant_05": false,
+      "significant_bonferroni": false,
+      "unavailable_fwd_price": 0
+    },
+    {
+      "alert_type": "whale",
+      "alpha_bonferroni": 0.00555556,
+      "hit_rate": 0.217391,
+      "hits": 5,
+      "horizon_min": 60,
+      "insufficient_sample": true,
+      "mean_signed_ret": -0.00142128,
+      "n": 23,
+      "p_binom_two_sided": 0.01062202,
+      "significant_05": true,
+      "significant_bonferroni": false,
+      "unavailable_fwd_price": 0
+    },
+    {
+      "alert_type": "whale",
+      "alpha_bonferroni": 0.00555556,
+      "hit_rate": 0.304348,
+      "hits": 7,
+      "horizon_min": 240,
+      "insufficient_sample": true,
+      "mean_signed_ret": -0.00217602,
+      "n": 23,
+      "p_binom_two_sided": 0.09313965,
+      "significant_05": false,
+      "significant_bonferroni": false,
+      "unavailable_fwd_price": 0
+    },
+    {
+      "alert_type": "whale",
+      "alpha_bonferroni": 0.00555556,
+      "hit_rate": null,
+      "hits": 0,
+      "horizon_min": 1440,
+      "insufficient_sample": true,
+      "mean_signed_ret": null,
+      "n": 0,
+      "p_binom_two_sided": 1.0,
+      "significant_05": false,
+      "significant_bonferroni": false,
+      "unavailable_fwd_price": 23
+    }
+  ],
+  "config_snapshot": {
+    "binance_symbols": [
+      "BTCUSDT",
+      "ETHUSDT",
+      "ZECUSDT"
+    ],
+    "db_path": "data/dashboard/history.db",
+    "hl_coins": [],
+    "horizons_min": [
+      15,
+      60,
+      240,
+      1440
+    ]
+  },
+  "counts_by_type": {
+    "chain": {
+      "pushed": 12,
+      "suppressed": 0,
+      "total": 12
+    },
+    "fast_move": {
+      "pushed": 2,
+      "suppressed": 0,
+      "total": 2
+    },
+    "news": {
+      "pushed": 2,
+      "suppressed": 0,
+      "total": 2
+    },
+    "round_level": {
+      "pushed": 2,
+      "suppressed": 0,
+      "total": 2
+    },
+    "whale": {
+      "pushed": 25,
+      "suppressed": 0,
+      "total": 25
+    }
+  },
+  "data_hash": "6e9fdd79390c9d05",
+  "events_hash": "5b193220616cbb7f",
+  "events_pushed": 43,
+  "events_total": 43,
+  "excluded_pushed_events_first_horizon": {
+    "no_direction": 14,
+    "unsupported": 2
+  },
+  "gaps": [
+    "news/15m 仅 n=2（<30），样本不足",
+    "news/60m 仅 n=2（<30），样本不足",
+    "news/240m 仅 n=2（<30），样本不足",
+    "round_level/15m 仅 n=2（<30），样本不足",
+    "round_level/60m 仅 n=2（<30），样本不足",
+    "round_level/240m 仅 n=2（<30），样本不足",
+    "whale/15m 仅 n=23（<30），样本不足",
+    "whale/60m 仅 n=23（<30），样本不足",
+    "whale/240m 仅 n=23（<30），样本不足",
+    "推送事件排除 no_direction: 14 条（口径见模块 docstring）",
+    "推送事件排除 unsupported: 2 条（口径见模块 docstring）"
+  ],
+  "generated_at": "2026-12-12T04:39:45.367720+00:00",
+  "git_commit": "0a58c5f",
+  "horizons_min": [
+    15,
+    60,
+    240,
+    1440
+  ],
+  "insufficient_threshold_n": 30,
+  "series_meta": {
+    "BTCUSDT": {
+      "bars": 762,
+      "first": "2026-12-11T15:57:00+00:00",
+      "last": "2026-12-12T04:38:00+00:00",
+      "source": "binance_1m_close"
+    },
+    "ETHUSDT": {
+      "bars": 762,
+      "first": "2026-12-11T15:57:00+00:00",
+      "last": "2026-12-12T04:38:00+00:00",
+      "source": "binance_1m_close"
+    },
+    "ZECUSDT": {
+      "bars": 762,
+      "first": "2026-12-11T15:57:00+00:00",
+      "last": "2026-12-12T04:38:00+00:00",
+      "source": "binance_1m_close"
+    }
+  }
+}
