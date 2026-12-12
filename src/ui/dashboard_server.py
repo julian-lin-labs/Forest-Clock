@@ -59,6 +59,7 @@ from chainwatch import ChainWatch, format_chain_event  # noqa: E402
 from market_client import HOSTS, YRANGES, BinanceClient, Yahoo, clip, log  # noqa: E402
 from notifier import DND_START_H, DND_START_M, DND_END_H, DND_END_M, WEIXIN_TARGET, EMAIL_HOST, EMAIL_PORT, EMAIL_USER, EMAIL_PASS, EMAIL_TO, EMAIL_FROM_NAME, TG_FILE, tg_call, Notifier, setup_telegram, ENS_ETA  # noqa: E402
 from account import compute_accounts as _acct_compute_accounts, normalize_stock_list as _acct_normalize_stock_list, position_lines as _acct_position_lines  # noqa: E402
+from fundamentals import get_fundamentals as _get_fundamentals  # noqa: E402
 from ingest.binance_client import BinancePublicClient as _BinancePublicClient  # noqa: E402（风险面板资金费率，只读公开接口）
 
 # 急涨急跌/回撤/整关口告警阈值
@@ -2172,6 +2173,23 @@ class Engine:
             "note": "只读面板，不下单。模拟仓位无真实爆仓：止损距离指模拟止损价距离（长线无止损为 null）；手动合约强平价为逐仓近似（不含维持保证金率）；资金费预估正值=预计支出、负值=预计收入。",
         }
 
+    def stock_fundamentals(self, sym: str) -> dict:
+        """美股基本面快照（子项 3）：SEC EDGAR 为源、6h 内存缓存；响应带 fetched_at/stale，失败 ok=False 不抛错。"""
+        price = (self.stock_q.get(sym) or {}).get("price")
+        cache = getattr(self, "_fund_cache", None)
+        if cache is None:
+            cache = self._fund_cache = {}
+        ent = cache.get(sym)
+        if ent and time.time() - ent[0] < 21600:
+            snap = dict(ent[1])
+        else:
+            snap = _get_fundamentals(sym, price)
+            if snap.get("ok"):
+                cache[sym] = (time.time(), snap)
+        snap["stale"] = (time.time() - (snap.get("fetched_at") or 0) > 21600) if snap.get("fetched_at") else True
+        snap["as_of"] = snap.get("fetched_at")
+        return snap
+
     def data_quality(self) -> dict:
         """只读：市场数据质量报告（新鲜度、缺口、重复、质量标记），不改动任何业务数据。"""
         now = time.time()
@@ -2633,6 +2651,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, eng.calibration_status())
             if u.path == "/api/risk":
                 return self._json(200, eng.risk_panel())
+            if u.path == "/api/stocks/fundamentals":
+                sym = (q.get("symbol") or "").strip().upper()
+                if not sym or sym not in eng.stock_list():
+                    return self._json(400, {"error": "symbol 不在关注列表"})
+                return self._json(200, eng.stock_fundamentals(sym))
             if u.path in ("/api/hist/series", "/api/hist/marks"):
                 k = q.get("k", "")
                 if k not in KEYS:

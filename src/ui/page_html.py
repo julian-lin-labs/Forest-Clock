@@ -125,6 +125,7 @@ table td,table th{padding:6px 7px}
     <button class="btn" id="sdel" style="margin-left:8px">移除关注</button></div>
    <div class="row"><div class="seg" id="srng"></div><span class="sp"></span><div class="seg" id="ssty"></div></div>
    <canvas id="cv2"></canvas>
+   <div id="fundbox" class="sub">基本面加载中…</div>
   </div>
  </div>
  <div class="card"><h2>📡 监控（链上地址 / 巨鲸）<span class="sub" id="monsum"></span></h2>
@@ -677,7 +678,17 @@ function spark(a,up){const n=a.length,ns='http://www.w3.org/2000/svg',s=document
 function renderStocks(force){const st=S.state;if(!st)return;const q=st.stocks.q;if(!force&&!sig('stocks',[q,sc.sym]))return;$('#sg').replaceChildren(...st.stocks.list.map(s=>{const d=q[s]||{};
   return h('div',{class:'sc'+(sc.sym===s?' on':''),onclick:()=>{sc.sym=s;sc.load();renderStocks(true)}},h('div',{style:'display:flex;justify-content:space-between'},h('b',{},s),h('span',{class:'t'},d.open_now?'交易中':'休市')),
    h('div',{},d.price!=null?fmt(d.price):'—',' ',h('span',{class:d.chg_pct==null?'mu':cls(d.chg_pct)},d.chg_pct==null?'':sg(d.chg_pct)+'%')),d.err&&d.price==null?h('div',{class:'sub'},d.err):spark(d.spark||[],(d.chg_pct||0)>=0))}));
- const d=q[sc.sym]||{};$('#snm').textContent=sc.sym;$('#spx').textContent=d.price!=null?fmt(d.price):'—';const c=$('#schg');c.className=d.chg_pct==null?'mu':cls(d.chg_pct);c.textContent=d.chg_pct==null?'':sg(d.chg_pct)+'% 今日'}
+ const d=q[sc.sym]||{};$('#snm').textContent=sc.sym;$('#spx').textContent=d.price!=null?fmt(d.price):'—';const c=$('#schg');c.className=d.chg_pct==null?'mu':cls(d.chg_pct);c.textContent=d.chg_pct==null?'':sg(d.chg_pct)+'% 今日';loadFund()}
+function renderFund(f){const b=$('#fundbox');if(!b)return;
+ const usd=v=>v==null?'—':(Math.abs(v)>=1e9?'$'+fmt(v/1e9,2)+'B':Math.abs(v)>=1e6?'$'+fmt(v/1e6,1)+'M':'$'+fmt(v,0));
+ const when=o=>o?('（截至 '+o.period_end+' · '+o.form+'）'):'';
+ if(!f||!f.ok){b.replaceChildren(h('div',{},'基本面暂不可用：'+((f&&f.error)||'未知')),h('div',{class:'sub'},'数据源 SEC EDGAR · as_of '+(f&&f.as_of?tm(f.as_of*1000,true):'—')));return}
+ const A=f.annual||{},Q=f.latest_quarter||{};
+ b.replaceChildren(h('div',{},h('b',{},f.company||f.symbol),h('span',{class:'sub'},' 基本面快照（SEC EDGAR 年报）· as_of '+tm((f.as_of||0)*1000,true)+(f.stale?' · 可能过期':''))),
+  h('div',{class:'kv'},h('span',{},'营收'),h('span',{},usd(A.revenue&&A.revenue.value)+when(A.revenue)),h('span',{},'净利润'),h('span',{},usd(A.net_income&&A.net_income.value)+when(A.net_income)),h('span',{},'经营现金流'),h('span',{},usd(A.operating_cashflow&&A.operating_cashflow.value)+when(A.operating_cashflow)),h('span',{},'营收(最近一季)'),h('span',{},usd(Q.revenue_quarter&&Q.revenue_quarter.value)+when(Q.revenue_quarter)),h('span',{},'摊薄EPS(年报)'),h('span',{},A.eps_diluted?fmt(A.eps_diluted.value,2):'—'),h('span',{},'市值估算'),h('span',{},usd(f.market_cap_est)+'（股本×现价）'),h('span',{},'PE(年报EPS)'),h('span',{},f.pe_est_annual_eps?fmt(f.pe_est_annual_eps,1)+'x':'—')),
+  ...(f.gaps||[]).map(g=>h('div',{class:'sub'},g)))}
+async function loadFund(){const sym=sc.sym,c=S._fundC||(S._fundC={});const hit=c[sym];if(hit&&Date.now()-hit.t<5*60e3){renderFund(hit.f);return}
+ try{const f=await api('/api/stocks/fundamentals?symbol='+encodeURIComponent(sym));c[sym]={t:Date.now(),f};if(sc.sym===sym)renderFund(f)}catch(e){const b=$('#fundbox');if(b)b.textContent='基本面加载失败：'+e.message}}
 function ctlStock(){seg($('#srng'),SRNG,sc.range,k=>{sc.range=k;ctlStock();sc.load()});seg($('#ssty'),[['area','面积'],['candle','K线']],sc.style,k=>{sc.style=k;ctlStock();sc.draw()})}
 async function stockSearch(){const q=$('#sq').value.trim();if(!q){$('#sres').replaceChildren();return}
  $('#smk').textContent='搜索中…';try{const j=await api('/api/stocks/search?q='+encodeURIComponent(q));

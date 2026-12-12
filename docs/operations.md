@@ -128,6 +128,12 @@ PYTHONPATH=src .venv/bin/python -m run_ingest \
 - 校准与反馈：`/api/calibration` 与阶段 3 反馈报告按全部 live 已结算记录统计（冻结映射点仍为 BTC/ETH 时期导出，新增标的样本不足时不单独拆分，状态接口可见总样本）；反馈脚本的 `symbol_of` 已泛化为 `短名_周期→短名USDT`。
 - 手动账户仅接受已配置标的短名（`account_trade` 与前端表单同口径），`compute_accounts` 接受合法短名持仓并跳过非法符号。
 
+### 2.7 美股基本面快照（阶段 5 子项 3）
+
+- 数据源 `src/ui/fundamentals.py`：SEC EDGAR `company_tickers.json` 映射代码→CIK，再拉 `companyfacts` 的 us-gaap/dei 事实（公开接口、无需密钥；User-Agent 可经 `TB_SEC_USER_AGENT` 覆盖）。Yahoo `quoteSummary` 需 crumb（实测 401），不采用、不编造。
+- 字段口径：年报营收/净利润/经营现金流/摊薄 EPS 取最近一份 10-K（按 filed 选最新），另给最近一季营收/净利润；市值估算 = 最新股本 × 当前价，PE = 价格/年报 EPS（仅 EPS>0，非 TTM），下次财报日 SEC 无前瞻日历恒为 null 并写入 gaps。非 SEC 代码映射不到 CIK 时 `ok=false` 如实标注。
+- 接口 `GET /api/stocks/fundamentals?symbol=`（必须在关注列表）经 `Engine.stock_fundamentals`，6h 内存缓存，响应带 `fetched_at/as_of/stale` 与来源；看板股票页图表下方 `#fundbox` 展示（前端 5min 缓存、切代码即拉取）。只读不进决策。
+
 ### 3. 备份与恢复说明
 
 需要备份的数据分两部分：
