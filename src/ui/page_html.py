@@ -213,7 +213,7 @@ const pc=(x,d=2)=>x==null||!isFinite(x)?'—':(Math.abs(x)>=1000?sg(x/1000,2)+'K
 const cls=x=>x>=0?'up':'dn';
 const tm=(t,withDate)=>{const d=new Date(t),p=n=>String(n).padStart(2,'0');return (withDate?p(d.getMonth()+1)+'-'+p(d.getDate())+' ':'')+p(d.getHours())+':'+p(d.getMinutes())};
 const api=async u=>{const r=await fetch(u);const j=await r.json();if(!r.ok)throw new Error(j.error||r.status);return j};
-const S={state:null,sym:'BTCUSDT',hist:{k:'all',off:0},sig:{},mtop:'BTCUSDT',mon:'whale',posTab:'all',hist:false,acctAcct:'spot',acctSig:null,whaleExpanded:{},whaleRedraw:{},whaleSel:null,whaleEdit:null,whaleEditLabel:null};
+const S={state:null,sym:'BTCUSDT',hist:{k:'all',off:0},sig:{},mtop:'BTCUSDT',mon:'whale',posTab:'all',hist:false,acctAcct:'spot',acctSig:null,whaleExpanded:{},whaleRedraw:{},whaleSel:null,whaleEdit:null};
 const sig=(k,o)=>{const s=JSON.stringify(o);if(S.sig[k]===s)return false;S.sig[k]=s;return true};
 const NAME={BTCUSDT:'Bitcoin',ETHUSDT:'Ethereum'},SHORT={BTCUSDT:'BTC',ETHUSDT:'ETH'};
 const HZN={short:'未来1小时',long:'未来15天'},KEYN={BTC_short:'BTC 短线',ETH_short:'ETH 短线',BTC_long:'BTC 长线',ETH_long:'ETH 长线'};
@@ -431,14 +431,7 @@ function renderWhaleList(){
    rows.push(h('tr',{onclick:()=>{S.whaleSel=a.address;renderWhaleAddr(a.address,'w'+a.address.slice(-4));renderWhaleList()},
       style:sel?'background:var(--hl,rgba(255,255,255,.08))':''},
      h('td',{class:'sub',title:a.address},short),
-     h('td',{},
-       S.whaleEditLabel===a.address ? h('div',{},
-         h('input',{class:'inp',type:'text',value:a.label||'',style:'width:110px;padding:2px 4px;font-size:11px',
-           onblur:e=>{watchWhaleCfg(a.address,{label:e.target.value.trim()});S.whaleEditLabel=null;renderWhaleList()}}),
-         h('button',{class:'btn',style:'font-size:11px;padding:1px 6px;margin-left:4px',onclick:e=>{e.stopPropagation();S.whaleEditLabel=null;renderWhaleList()}},'取消')) :
-         h('div',{style:'display:flex;align-items:center;gap:6px'},
-           h('span',{},a.label||a.address),
-           h('button',{class:'btn',style:'font-size:10px;padding:1px 6px',onclick:e=>{e.stopPropagation();S.whaleEditLabel=a.address;renderWhaleList()}},'改备注'))),
+     h('td',{},h('span',{},a.label||a.address)),
      thrCell,
      h('td',{class:pnlCls},pnlUsd),
      h('td',{},toggleBtn('电报',a.notify_tg,v=>watchWhaleCfg(a.address,{notify_tg:v}))),

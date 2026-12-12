@@ -49,7 +49,9 @@ def _declared_names(src: str) -> set[str]:
 
 def test_no_bare_edlabel_reference():
     assert not re.search(r"(?<![\w$.])edLabel\b", ds.PAGE), "edLabel 裸引用复现（应为 S.whaleEditLabel）"
-    assert "S.whaleEditLabel===a.address" in ds.PAGE
+    # 排队项：备注编辑已整体去掉——任何 whaleEditLabel/改备注 残留都应失败
+    assert "whaleEditLabel" not in ds.PAGE
+    assert "改备注" not in ds.PAGE
 
 
 def test_comparison_operands_are_declared():
@@ -82,7 +84,7 @@ def _extract_function(src: str, name: str) -> str:
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node 不可用")
 def test_render_whale_list_smoke(tmp_path):
-    """运行时冒烟：4 个地址（含编辑标签态）跑 renderWhaleList 不抛 ReferenceError。"""
+    """运行时冒烟：4 个地址（普通态 + 门槛编辑态）跑 renderWhaleList 不抛 ReferenceError。"""
     src = re.findall(r"<script[^>]*>(.*?)</script>", ds.PAGE, re.S)[1]
     fn = _extract_function(src, "renderWhaleList")
     harness = """
@@ -92,17 +94,17 @@ const h=(t,a={},...c)=>({t,c});
 const fmt=(x,d=2)=>x==null?'—':Number(x).toFixed(d);
 const cls=v=>v>=0?'up':'dn';
 const watchWhaleCfg=()=>{}, watchWhaleRemove=()=>{}, renderWhaleAddr=()=>{};
-const S={whaleSel:null,whaleEdit:null,whaleEditLabel:null,state:{whale:{addrs:[
+const S={whaleSel:null,whaleEdit:null,state:{whale:{addrs:[
  {address:'0x'+'1'*40,label:'巨鲸1号',move_threshold_usd:10000,notify_tg:true,notify_email:false,digest:true},
  {address:'0x'+'2'*40,label:'巨鲸2号',move_threshold_usd:20000,notify_tg:true,notify_email:true,digest:true},
  {address:'0x'+'3'*40,label:'巨鲸3号',move_threshold_usd:30000,notify_tg:false,notify_email:false,digest:false},
  {address:'0x'+'4'*40,label:'测试鲸',move_threshold_usd:50000,notify_tg:true,notify_email:true,digest:true}],
  pnl:{}}}};
 """ + fn + """
-S.whaleEditLabel='0x'+'2'*40; renderWhaleList();
+S.whaleEdit='0x'+'2'*40; renderWhaleList();
 if(rowsBox.children.length!==5)throw new Error('rows='+rowsBox.children.length);
 console.log('renderWhaleList OK rows='+rowsBox.children.length);
-S.whaleEditLabel=null; rowsBox.children=[]; renderWhaleList();
+S.whaleEdit=null; rowsBox.children=[]; renderWhaleList();
 if(rowsBox.children.length!==5)throw new Error('rows2='+rowsBox.children.length);
 console.log('renderWhaleList2 OK rows='+rowsBox.children.length);
 """

@@ -111,6 +111,7 @@ PYTHONPATH=src .venv/bin/python -m run_ingest \
   `renderWhaleList` 渲染中断（自阶段 1 拆分即存在），改为
   `S.whaleEditLabel`；回归防线在 `tests/test_frontend_regression.py`
   （裸引用断言 + 比较操作数声明检查 + Node 运行时冒烟真实执行渲染函数）。
+- 备注简化（排队项）：去掉「改备注」按钮与备注编辑逻辑（`whaleEditLabel` 全清，门槛编辑保留）；标签在数据源头统一去尾部括号后缀（「巨鲸3号(NMTD)」→「巨鲸3号」），推送与看板一致。
 
 ### 2.5 systemd 托管与开机自启（阶段 5 子项 1）
 

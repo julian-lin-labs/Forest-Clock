@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 import time
 import urllib.error
@@ -39,6 +40,13 @@ def _post(body: dict, timeout: int = 15) -> object:
         return json.loads(resp.read().decode("utf-8"))
 
 
+def _normalize_whale_label(label) -> str:
+    """标签统一编号：去掉尾部括号后缀（如「巨鲸3号(NMTD)」→「巨鲸3号」），推送与看板一致。"""
+    s = str(label or "").strip()
+    cleaned = re.sub(r"\s*\([^)]*\)\s*$", "", s).strip()
+    return cleaned or s
+
+
 class HyperliquidWhale:
     """单个 Hyperliquid 地址的持仓监控器（线程安全，缓存最新快照）。"""
 
@@ -50,7 +58,7 @@ class HyperliquidWhale:
                  xyz_baseline_adjusted: bool = False,
                  health_cb=None) -> None:
         self.address = address
-        self.label = label
+        self.label = _normalize_whale_label(label)
         self.poll_sec = poll_sec
         self.move_threshold_usd = float(move_threshold_usd)   # 每实例独立的异动门槛
         self.notify_tg = bool(notify_tg)                      # 是否发电报
@@ -429,7 +437,7 @@ class WhaleWatchlist:
             if address in self.whales:
                 w = self.whales[address]
                 if label:
-                    w.label = label
+                    w.label = _normalize_whale_label(label)
                 w.move_threshold_usd = float(threshold)
                 w.notify_tg = bool(notify_tg)
                 w.notify_email = bool(notify_email)
@@ -473,7 +481,7 @@ class WhaleWatchlist:
             if not w:
                 return None
             if "label" in kwargs and kwargs["label"] is not None:
-                w.label = str(kwargs["label"])
+                w.label = _normalize_whale_label(kwargs["label"])
             if "move_threshold_usd" in kwargs and kwargs["move_threshold_usd"] is not None:
                 w.move_threshold_usd = float(kwargs["move_threshold_usd"])
             if "notify_tg" in kwargs and kwargs["notify_tg"] is not None:

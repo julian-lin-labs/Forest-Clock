@@ -1,7 +1,19 @@
 """巨鲸监控器的 per-instance 门槛与摘要限量测试（巨鲸3号 NMTD 高频多资产场景）。"""
 from __future__ import annotations
 
+import ui.whale as whale_mod
 from ui.whale import HyperliquidWhale
+
+
+def test_whale_label_normalization():
+    """标签统一编号：尾部括号后缀去掉，推送与看板一致；无后缀不变。"""
+    assert whale_mod._normalize_whale_label("巨鲸3号(NMTD)") == "巨鲸3号"
+    assert whale_mod._normalize_whale_label("巨鲸1号") == "巨鲸1号"
+    assert whale_mod._normalize_whale_label("自定义 (test) ") == "自定义"
+    w = HyperliquidWhale(address="0x0", label="巨鲸3号(NMTD)")
+    assert w.label == "巨鲸3号"
+    w2 = HyperliquidWhale.from_config({"address": "0x0", "label": "巨鲸2号(abc)"})
+    assert w2.label == "巨鲸2号"
 
 
 def _pos(coin, szi, entry, notional=None, upnl=0.0):
