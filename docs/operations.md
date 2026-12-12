@@ -157,6 +157,12 @@ PYTHONPATH=src .venv/bin/python -m run_ingest \
 - 状态文件 `data/dashboard/feedback_cycle_state.json`（last_run_at/last_success_at/error/drift_alerts/delivery），供 `/api/health`（2.12）读取；循环失败也写状态并保留上次成功时刻。
 - cron：`scripts/install_feedback_cron.sh`（幂等，每天 08:05，日志 `data/dashboard/feedback_cycle.log`）。
 
+### 2.12 自身健康监控（阶段 6 子项 5）
+
+- `Engine.own_health_snapshot()` 并入 `/api/health` 的 `own_health` 段：采集（预测周期 ok/err/连续失败轮次/成功率）、推送（attempted/suppressed 入队计数 + Notifier 电报实际投递 tg_ok/tg_fail/失败率/队列深度）、反馈循环（状态文件 last_success 年龄/error/漂移告警）。
+- 降级条件（任一）：采集连续失败 ≥5 轮；电报投递 ≥10 条且失败率 >20%；反馈循环最近运行失败；反馈无成功 >26 小时（或服务运行 >26 小时仍从未成功）。
+- 任一条件触发经 Telegram 告警 julian（同条件 24 小时去重，落 `alert_events` type=health）；整点摘要仅在异常时加一行「自身健康异常：…」，正常时不出现。
+
 ### 3. 备份与恢复说明
 
 需要备份的数据分两部分：

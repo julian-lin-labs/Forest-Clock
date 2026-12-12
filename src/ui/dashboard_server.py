@@ -782,6 +782,8 @@ class Engine:
         self.last_round: dict = {}     # (sym, level) -> 上次关口告警时间
         self.prev_price: dict = {}     # sym -> 上一 tick 价格（判断跨越）
         self.status = {"phase": "启动中", "last_cycle": 0, "errors": {}, "health": {}}
+        self._own_m = {"boot_ts": time.time(), "collect_ok": 0, "collect_err": 0, "collect_streak": 0,
+                       "push_attempted": 0, "push_suppressed": 0, "health_alerted_at": {}}
         # 健康超时阈值（秒），key 为 health key 的前缀或完整匹配；默认 2×poll_sec
         self.health_timeouts = {
             "whale": 180,         # POLL_SEC=60，给 3 倍余量
@@ -1056,6 +1058,10 @@ class Engine:
     def _record_alert_event(self, atype: str, key: str, direction, text: str,
                             symbol=None, price=None, channels: str | None = None) -> None:
         """告警触发落盘到 alert_events（时间/类型/key/方向/品种/触发价/文案摘要/通道结果）；失败静默不阻断推送。"""
+        try:
+            self._note_push_channels(channels)  # 子项 5：推送计数（attempted=已入队发送，suppressed=被门控/开关抑制）
+        except Exception:
+            pass
         db = getattr(self, "db", None)
         if db is None:
             return
@@ -1068,6 +1074,105 @@ class Engine:
                     channels if channels is not None else self._alert_channels()))
         except Exception:
             pass
+
+    # ---------- 自身健康监控（阶段 6 子项 5） ----------
+    def _own_metrics(self) -> dict:
+        m = getattr(self, "_own_m", None)
+        if m is None:
+            m = self._own_m = {"boot_ts": time.time(), "collect_ok": 0, "collect_err": 0, "collect_streak": 0,
+                               "push_attempted": 0, "push_suppressed": 0, "health_alerted_at": {}}
+        return m
+
+    def _note_push_channels(self, channels) -> None:
+        m = self._own_metrics()
+        ch = str(channels or "")
+        if "suppressed:" in ch:
+            m["push_suppressed"] += 1
+        elif "attempted_resend_direct" in ch or "telegram:queued" in ch:
+            m["push_attempted"] += 1
+
+    def _feedback_state(self) -> dict:
+        d = getattr(self, "dir", None)
+        if not d:
+            return {}
+        try:
+            return json.loads((Path(d) / "feedback_cycle_state.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+
+    @staticmethod
+    def _own_degraded(m: dict, fb: dict, fb_age_sec, tg_ok: int, tg_fail: int, boot_age_sec: float) -> list[tuple[str, str]]:
+        out: list[tuple[str, str]] = []
+        if m.get("collect_streak", 0) >= 5:
+            out.append(("collect_streak", f"采集连续失败 {m['collect_streak']} 轮"))
+        tot = tg_ok + tg_fail
+        if tot >= 10 and tg_fail / tot > 0.2:
+            out.append(("tg_fail_rate", f"Telegram 推送失败率 {tg_fail / tot:.0%}（{tg_fail}/{tot}）"))
+        if fb.get("error") and str(fb.get("last_run_at") or "") > str(fb.get("last_success_at") or ""):
+            out.append(("feedback_error", f"反馈循环最近运行失败：{str(fb['error'])[:60]}"))
+        if fb_age_sec is not None and fb_age_sec > 26 * 3600:
+            out.append(("feedback_stale", f"反馈循环无成功已 {int(fb_age_sec // 3600)} 小时"))
+        elif fb_age_sec is None and boot_age_sec > 26 * 3600:
+            out.append(("feedback_never", "反馈循环从未成功（cron 未运行？）"))
+        return out
+
+    def own_health_snapshot(self) -> dict:
+        m = self._own_metrics()
+        fb = self._feedback_state()
+        age = None
+        ls = fb.get("last_success_at")
+        if ls:
+            try:
+                age = time.time() - datetime.fromisoformat(str(ls).replace("Z", "+00:00")).timestamp()
+            except (ValueError, TypeError):
+                age = None
+        try:
+            nst = self.notify.status() if hasattr(self, "notify") else {}
+        except Exception:
+            nst = {}
+        tg_ok, tg_fail = int(nst.get("tg_ok") or 0), int(nst.get("tg_fail") or 0)
+        degraded = self._own_degraded(m, fb, age, tg_ok, tg_fail, time.time() - m["boot_ts"])
+        tot = m["collect_ok"] + m["collect_err"]
+        return {
+            "collect": {"ok": m["collect_ok"], "err": m["collect_err"], "streak": m["collect_streak"],
+                        "success_rate": round(m["collect_ok"] / tot, 4) if tot else None},
+            "push": {"attempted": m["push_attempted"], "suppressed": m["push_suppressed"],
+                     "tg_ok": tg_ok, "tg_fail": tg_fail,
+                     "tg_fail_rate": round(tg_fail / (tg_ok + tg_fail), 4) if (tg_ok + tg_fail) else None,
+                     "tg_queue_depth": nst.get("tg_queue_depth")},
+            "feedback": {"last_success_at": ls, "age_sec": round(age) if age is not None else None,
+                         "error": fb.get("error"), "drift_alerts": fb.get("drift_alerts") or []},
+            "degraded": [{"id": i, "text": t} for i, t in degraded],
+        }
+
+    def _check_own_health_alerts(self) -> None:
+        try:
+            snap = self.own_health_snapshot()
+        except Exception:
+            return
+        m = self._own_metrics()
+        now = time.time()
+        for d in snap["degraded"]:
+            if now - m["health_alerted_at"].get(d["id"], 0) < 24 * 3600:
+                continue
+            m["health_alerted_at"][d["id"]] = now
+            text = f"⚠ Forest Clock 自身健康告警：{d['text']}"
+            try:
+                if hasattr(self, "notify"):
+                    self.notify.send(text, email=False)
+            except Exception:
+                pass
+            self._record_alert_event("health", d["id"], None, text, channels="importance:normal;own_health_alert")
+
+    def _own_health_line(self, zh: bool = True) -> str | None:
+        try:
+            degraded = self.own_health_snapshot()["degraded"]
+        except Exception:
+            return None
+        if not degraded:
+            return None
+        joined = ("；" if zh else "; ").join(d["text"] for d in degraded)
+        return f"• ⚠ 自身健康异常：{joined}" if zh else f"• ⚠ Self-health abnormal: {joined}"
 
     def _alert_push(self, atype: str, key: str, direction, text: str,
                     symbol=None, price=None, email: bool = True, critical: bool = False) -> None:
@@ -1652,6 +1757,9 @@ class Engine:
             _cline = self._chain_digest_line(zh)
             if _cline:
                 lines.append(_cline)
+            _hline = self._own_health_line(zh)
+            if _hline:
+                lines.append(_hline)
             # 📈 关注股票 24 小时涨跌（仅列出 |涨跌| > STOCK_DIGEST_PCT，否则整段不出现）
             stock_hits = []
             for s in self.stock_list():
@@ -2019,15 +2127,24 @@ class Engine:
                 break
 
     def _cycle_once(self) -> None:
+        m = self._own_metrics()
         try:
             if not self.hist5:
                 self.warm_up()
             if self.hist5:
                 self.cycle()
                 self.sethealth("cycle", True)
+                m["collect_ok"] += 1
+                m["collect_streak"] = 0
         except Exception as e:
+            m["collect_err"] += 1
+            m["collect_streak"] += 1
             self.sethealth("cycle", False, f"{type(e).__name__}: {str(e)[:80]}")
             log(f"预测周期异常：{type(e).__name__}: {str(e)[:100]}")
+        try:
+            self._check_own_health_alerts()
+        except Exception:
+            pass
 
     def run(self) -> None:
         try:
@@ -2715,6 +2832,7 @@ class Handler(BaseHTTPRequestHandler):
                 health = {k: eng._health_status_for(k, v) for k, v in eng.status["health"].items()}
                 return self._json(200, {"phase": eng.status["phase"], "last_cycle": eng.status["last_cycle"],
                                         "errors": eng.status["errors"], "health": health,
+                                        "own_health": eng.own_health_snapshot(),
                                         "threads": eng.thread_status()})
             if u.path == "/api/data_quality":
                 return self._json(200, eng.data_quality())

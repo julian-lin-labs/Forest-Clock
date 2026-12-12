@@ -49,6 +49,8 @@ class Notifier:
         self.q: queue.Queue = queue.Queue(maxsize=200)
         self.wq: queue.Queue = queue.Queue(maxsize=200)   # 微信发送队列
         self.eq: queue.Queue = queue.Queue(maxsize=200)   # 邮件发送队列
+        self.tg_ok = 0   # 电报实际投递成功计数（阶段 6 子项 5）
+        self.tg_fail = 0  # 电报投递最终失败计数（重试用尽/不可重试错误）
         self.weixin_target = WEIXIN_TARGET
         # 邮件通道走 Resend（本机 SMTP 出站被阻断）：以 ~/.forest-clock/resend.env 是否有 key 判定
         _resend_key = ""
@@ -229,10 +231,12 @@ class Notifier:
                 text = self.q.get(timeout=0.5)
             except queue.Empty:
                 continue
+            delivered = False
             for _ in range(3):
                 try:
                     tg_call(self.token, "sendMessage", {"chat_id": self.chat, "text": text, "disable_web_page_preview": "true"})
                     self.last_ok, self.last_err = time.time(), ""
+                    delivered = True
                     break
                 except urllib.error.HTTPError as e:
                     self.last_err = f"Telegram HTTP {e.code}"
@@ -248,6 +252,10 @@ class Notifier:
                 except Exception as e:
                     self.last_err = f"Telegram 发送失败（{type(e).__name__}）"
                     time.sleep(3)
+            if delivered:
+                self.tg_ok += 1
+            else:
+                self.tg_fail += 1
             time.sleep(1.1)
 
     def status(self) -> dict:
@@ -255,7 +263,8 @@ class Notifier:
                 "weixin_enabled": bool(self.weixin_target), "weixin_target": self.weixin_target,
                 "weixin_last_ok": self.wx_last_ok, "weixin_err": self.wx_last_err,
                 "email_enabled": self.email_ok, "email_to": self.email_to,
-                "email_last_ok": self.em_last_ok, "email_err": self.em_last_err}
+                "email_last_ok": self.em_last_ok, "email_err": self.em_last_err,
+                "tg_ok": self.tg_ok, "tg_fail": self.tg_fail, "tg_queue_depth": self.q.qsize()}
 
 
 def setup_telegram() -> int:
