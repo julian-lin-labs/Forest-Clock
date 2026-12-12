@@ -1,0 +1,12 @@
+services:
+  forest-clock:
+    build: .
+    container_name: forest-clock
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8765:8765"
+    volumes:
+      - ./data/dashboard:/app/data/dashboard
+    env_file:
+      - path: ${FOREST_CLOCK_ENV_FILE:-deploy/dashboard.env}
+        required: false

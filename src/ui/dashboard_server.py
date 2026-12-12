@@ -2868,6 +2868,19 @@ def selftest_tailscale(port: int) -> int:
 UNIT_NAME = "forest-clock-dashboard.service"
 
 
+def _service_unit_text(script: Path, python: str, port: int) -> str:
+    """systemd 用户单元文本（与 deploy/forest-clock-dashboard.service 模板同口径；密钥一律走 EnvironmentFile，不写进单元）。"""
+    return (
+        "[Unit]\nDescription=Forest Clock simulation dashboard\nAfter=network-online.target\nWants=network-online.target\n\n"
+        f"[Service]\nType=simple\nWorkingDirectory={script.parents[2]}\nEnvironment=PYTHONUNBUFFERED=1\n"
+        "EnvironmentFile=-%h/.config/forest-clock/dashboard.env\n"
+        "EnvironmentFile=-%h/.config/hermes-mail.env\n"
+        f"ExecStart={python} {script} --port {port}\n"
+        "StandardOutput=journal\nStandardError=journal\nSyslogIdentifier=forest-clock\n"
+        "Restart=always\nRestartSec=5\n\n[Install]\nWantedBy=default.target\n"
+    )
+
+
 def install_service(port: int) -> int:
     script = Path(__file__).resolve()
     if re.search(r"\s", str(script)) or re.search(r"\s", sys.executable):
@@ -2875,11 +2888,7 @@ def install_service(port: int) -> int:
         return 1
     d = Path.home() / ".config" / "systemd" / "user"
     d.mkdir(parents=True, exist_ok=True)
-    (d / UNIT_NAME).write_text(
-        "[Unit]\nDescription=Forest Clock simulation dashboard\nAfter=network-online.target\nWants=network-online.target\n\n"
-        f"[Service]\nType=simple\nWorkingDirectory={script.parents[2]}\nEnvironment=PYTHONUNBUFFERED=1\n"
-        f"Environment=TRADINGBOX_DISABLE_BINANCE_FALLBACK=1\nExecStart={sys.executable} {script} --port {port}\n"
-        "Restart=on-failure\nRestartSec=15\n\n[Install]\nWantedBy=default.target\n", encoding="utf-8")
+    (d / UNIT_NAME).write_text(_service_unit_text(script, sys.executable, port), encoding="utf-8")
     for cmd in (["daemon-reload"], ["enable", "--now", UNIT_NAME]):
         r = subprocess.run(["systemctl", "--user"] + cmd, capture_output=True, text=True)
         if r.returncode != 0:

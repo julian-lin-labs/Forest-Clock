@@ -9,7 +9,7 @@
 - `dashboard_server.py main()` 初始化 `logging.handlers.RotatingFileHandler`，落文件 `<dash_dir>/dashboard.log`（默认 `<仓库>/data/dashboard/dashboard.log`）。
 - 单文件上限：5 MB；保留份数：3 份（`dashboard.log.1/2/3`，自动滚动）。
 - stdout 保持兼容，`log()` 继续向控制台输出；文件日志与控制台并行。
-- systemd unit 示例留阶段 5；本阶段不安装开机自启服务。
+- systemd 托管见下方 2.5（阶段 5 子项 1）：仓库模板 `deploy/forest-clock-dashboard.service` 与代码内 `--install-service` 同口径生成。
 
 配置项均为代码内写死常量，不读环境变量（保持最小改动）；如需调整上限/保留份数，修改 `dashboard_server.py` 中 `RotatingFileHandler` 的 `maxBytes` / `backupCount` 后重启。
 
@@ -111,6 +111,15 @@ PYTHONPATH=src .venv/bin/python -m run_ingest \
   `renderWhaleList` 渲染中断（自阶段 1 拆分即存在），改为
   `S.whaleEditLabel`；回归防线在 `tests/test_frontend_regression.py`
   （裸引用断言 + 比较操作数声明检查 + Node 运行时冒烟真实执行渲染函数）。
+
+### 2.5 systemd 托管与开机自启（阶段 5 子项 1）
+
+- 仓库模板为 `deploy/forest-clock-dashboard.service`（`__REPO__` 由安装脚本渲染为实际仓库路径）；`dashboard_server.py --install-service` 的 `_service_unit_text()` 与模板同口径（测试锁定关键行同步，包括 `Restart=always`、`RestartSec=5`、journal 输出与两个 optional `EnvironmentFile`）。
+- 安装：`bash deploy/install-systemd.sh`（幂等：备份旧单元为 `.bak.<时间戳>`、缺失时从 `deploy/dashboard.env.example` 生成权限 600 的 `~/.config/forest-clock/dashboard.env`、`daemon-reload`、`enable`、`restart`，并轮询 `/api/health` 最多 60s；`--dry-run` 只渲染单元不写盘）。密钥与巨鲸/邮件等机器配置只放 EnvironmentFile（`dashboard.env` 与既有 `hermes-mail.env`），不进仓库；本机由旧单元内联 `Environment=` 一次性迁移到 EnvironmentFile（600），迁移前后以 `/api/state` 的巨鲸地址与邮件状态核对。
+- 日志：`StandardOutput/Error=journal`（`journalctl --user -u forest-clock-dashboard`）与应用文件日志 `data/dashboard/dashboard.log`（5MB×3 轮转）并行。
+- 验收/回滚：杀主进程自动拉起可用 `systemctl --user show forest-clock-dashboard -p MainPID` 取 PID 后 `kill -9 <PID>`，等待 `RestartSec` 后核对新 PID 与 `/api/health`；重启不重复推送沿用 DB 去重账本（alerts/alert_events）。回滚可用备份单元覆盖后 `daemon-reload && restart`，或代码的 `--uninstall-service`（会删当前单元，故优先用备份）。
+- 开机未登录即启动需 `loginctl enable-linger $USER`（用户服务默认登录后启动）；可用 `loginctl show-user $USER -p Linger` 核验是否为 `Linger=yes`。
+- Docker 为可选路径（不强制迁移）：`docker-compose.yml` 仅绑 `127.0.0.1:8765`、挂载 `./data/dashboard:/app/data/dashboard`、env_file 可选；构建/运行命令为 `docker compose build && docker compose up -d`。镜像与 systemd 路径共用同一数据目录格式，密钥仍走宿主 env 文件。
 
 ### 3. 备份与恢复说明
 

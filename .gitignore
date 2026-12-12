@@ -11,6 +11,7 @@ data/
 .env
 .env.*
 !.env.example
+deploy/dashboard.env
 *.key
 *.pem
 *secret*
