@@ -5,14 +5,24 @@ position_lines / normalize_stock_list / compute_accounts 均为纯函数：
 """
 from __future__ import annotations
 
+import re
+
+
+_SYM_RE = re.compile(r"^[A-Z0-9]{2,15}$")
+
 
 def position_lines(pos_map, prices, zh: bool = True, stop_loss_u: float = -30.0, take_profit_u: float = 200.0) -> tuple[list[str], float]:
     """按短线/长线分行汇总各币种仓位方向与盈亏，附阈值标签；返回(行列表, 总盈亏)。"""
     total = 0.0
     out = []
+    _names: list[str] = []
+    for _k in pos_map:
+        _n = str(_k).split("_")[0]
+        if _n not in _names:
+            _names.append(_n)
     for hz, label in (("short", "短线" if zh else "Short"), ("long", "长线" if zh else "Long")):
         segs = []
-        for n in ("BTC", "ETH"):
+        for n in _names:
             pos = pos_map.get(f"{n}_{hz}")
             if not pos or not pos["side"]:
                 segs.append(f"{n} {'空仓' if zh else 'flat'}")
@@ -59,7 +69,7 @@ def compute_accounts(data, price_fn) -> dict:
         for p in (a.get("positions") or []):
             try:
                 sym = str(p.get("sym", "")).upper()
-                if sym not in ("BTC", "ETH"):
+                if not _SYM_RE.match(sym):
                     continue
                 side = 1 if int(p.get("side", 1)) >= 0 else -1
                 qty = float(p.get("qty") or 0)

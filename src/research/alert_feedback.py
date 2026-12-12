@@ -25,6 +25,7 @@ from __future__ import annotations
 import bisect
 import hashlib
 import json
+import re
 from collections import defaultdict
 
 DEFAULT_HORIZONS_MIN = (15, 60, 240, 1440)
@@ -225,10 +226,10 @@ def build_feedback_report(
     git_commit: str | None = None,
     generated_at: str | None = None,
 ) -> dict:
-    """构建反馈报告（纯函数）。symbol 由 k 前缀映射：BTC_*→BTCUSDT，ETH_*→ETHUSDT。"""
+    """构建反馈报告（纯函数）。symbol 由 k 前缀映射：短名_周期 → 短名+USDT（如 SOL_short→SOLUSDT）。"""
     def symbol_of(r):
-        k = (r.get("k") or "")
-        return "BTCUSDT" if k.startswith("BTC") else "ETHUSDT" if k.startswith("ETH") else None
+        m = re.match(r"^([A-Z0-9]+)_(?:short|long)$", str(r.get("k") or ""))
+        return f"{m.group(1)}USDT" if m else None
 
     indexes = {s: _PriceIndex(pts) for s, pts in price_series.items()}
     live = [r for r in records if r.get("src") == "live"]

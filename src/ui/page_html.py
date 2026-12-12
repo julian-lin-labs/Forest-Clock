@@ -285,9 +285,9 @@ function nav(){const cur=(location.hash||'#market').slice(1);const v=['market','
 window.addEventListener('hashchange',nav);
 
 /* ---------- 行情页 ---------- */
-function ctlTop(){seg($('#mtop'),[['BTCUSDT','BTC'],['ETHUSDT','ETH'],['stock','股票']],S.mtop,k=>{
+function ctlTop(){seg($('#mtop'),[...(S.state?.config?.symbols||['BTCUSDT','ETHUSDT']).map(s=>[s,SHORT[s]||s.replace(/USDT$/,'')]),['stock','股票']],S.mtop,k=>{
  S.mtop=k;
- if(k==='BTCUSDT'||k==='ETHUSDT'){S.sym=k;mc.sym=k;mc.load();loadStats()}
+ if(k!=='stock'){S.sym=k;mc.sym=k;mc.load();loadStats()}
  $('#mkt-coin').style.display=(k==='stock')?'none':'block';
  $('#mkt-stock').style.display=(k==='stock')?'block':'none';
  ctlTop();renderMarket();
@@ -651,6 +651,8 @@ function line(cv,series,opt={}){const ctx=cv.getContext('2d'),dpr=window.deviceP
  for(const s of series){ctx.strokeStyle=s.color;ctx.lineWidth=1.6;ctx.beginPath();s.pts.forEach((p,i)=>i?ctx.lineTo(X(p[0]),Y(p[1])):ctx.moveTo(X(p[0]),Y(p[1])));ctx.stroke()}
  if(opt.time){ctx.fillStyle=MU;ctx.fillText(tm(x0,true),pl,H-4);const s=tm(x1,true);ctx.fillText(s,W-6-ctx.measureText(s).width,H-4)}}
 const KCOL={BTC_short:'#f7931a',ETH_short:'#627eea',BTC_long:'#d6334a',ETH_long:'#0a8f6a'};
+const KCOLP=['#7c4dff','#00acc1','#fb8c00','#43a047','#8e24aa','#3949ab','#00897b','#c0ca33'];
+const kcol=(k,i)=>KCOL[k]||KCOLP[((i||0)%KCOLP.length+KCOLP.length)%KCOLP.length];
 async function loadHist(reset){if(reset){S.hist.off=0}
  const sel=$('#hk');if(!sel.options.length){sel.replaceChildren(h('option',{value:'all'},'全部仓位'),...Object.entries(KEYN).map(([k,v])=>h('option',{value:k},v)));sel.onchange=()=>loadHist(true);$('#hs').onchange=()=>loadHist(true);$('#hh').onchange=()=>loadHist(true)}
  const k=sel.value;try{const s=await api('/api/hist/summary');
@@ -661,7 +663,7 @@ async function loadHist(reset){if(reset){S.hist.off=0}
   $('#hcal').replaceChildren(h('tr',{},...['预测上涨概率区间','样本数','实际上涨比例','偏差'].map(x=>h('th',{},x))),...cal.map(c=>{const mid=(c.b+.5)/10;return h('tr',{},h('td',{},c.b*10+'%–'+(c.b*10+10)+'%'),h('td',{},c.n),h('td',{},fmt(c.up*100,1)+'%'),h('td',{class:cls(c.up-mid)},sg((c.up-mid)*100,1)+'%'))}));
   const ser=await api('/api/hist/series?k='+ck);$('#hrk').textContent='（'+KEYN[ck]+'，虚线为 50%）';line($('#cvr'),[{color:'#2962ff',pts:ser.rolling.map(r=>[r.i,r.v])}],{pct:1,ref:.5,min:.4,max:.6});
   const eqs=await Promise.all(Object.keys(KEYN).map(async key=>({key,s:(await api('/api/hist/series?k='+key)).equity})));
-  line($('#cve'),eqs.map(e=>({color:KCOL[e.key],pts:e.s.map(r=>[r.ts,r.equity])})),{time:1,ref:S.state?S.state.config.capital:10000});$('#hleg').replaceChildren(...Object.entries(KEYN).map(([key,n])=>h('span',{style:'margin-right:10px;color:'+KCOL[key]},'● '+n)));
+  line($('#cve'),eqs.map((e,i)=>({color:kcol(e.key,i),pts:e.s.map(r=>[r.ts,r.equity])})),{time:1,ref:S.state?S.state.config.capital:10000});$('#hleg').replaceChildren(...Object.entries(KEYN).map(([key,n],i)=>h('span',{style:'margin-right:10px;color:'+kcol(key,i)},'● '+n)));
   const rows=await api(`/api/hist/preds?k=${k}&status=${$('#hs').value}&hit=${$('#hh').value}&limit=40&offset=${S.hist.off}`);
   const tb=$('#hp');if(reset||!tb.children.length)tb.replaceChildren(h('tr',{},...['预测时间','仓位','方向','概率','预期','区间','起点价','到期价','实际','结果'].map(x=>h('th',{},x))));
   rows.forEach(r=>tb.append(h('tr',{},h('td',{},tm(r.t_pred,true)+(r.src==='warm'?' ·补':'')),h('td',{},KEYN[r.k]),h('td',{class:dcol(r.direction)},DIR[r.direction]),h('td',{},fmt(r.p*100,1)+'%'),h('td',{class:cls(r.mu)},sg(r.mu*100,2)+'%'),h('td',{},sg(r.q10*100,1)+'~'+sg(r.q90*100,1)+'%'),h('td',{},fmt(r.price0)),
@@ -689,7 +691,11 @@ $('#sdel').onclick=()=>{if(S.state&&(S.state.stocks.list||[]).length<=1)return;$
 
 /* ---------- 全局 ---------- */
 function warn(t){const w=$('#warn');w.textContent=t;w.style.display=t?'block':'none'}
-function renderTop(){const st=S.state;if(!st)return;const errs=Object.entries(st.status.errors||{}).map(([k,v])=>k+': '+v);warn(errs.length?'注意：'+errs.join('；'):'');
+function renderTop(){const st=S.state;if(!st)return;
+ if(st.config&&st.config.symbols&&st.config.symbols.length){for(const s of Object.keys(NAME))delete NAME[s];for(const s of Object.keys(SHORT))delete SHORT[s];for(const s of Object.keys(KEYN))delete KEYN[s];
+  for(const s of st.config.symbols){const sh=(st.config.shorts||{})[s]||s.replace(/USDT$/,'');NAME[s]=sh;SHORT[s]=sh;KEYN[sh+'_short']=sh+' 短线';KEYN[sh+'_long']=sh+' 长线'}
+  if(!st.config.symbols.includes(S.sym)){S.sym=st.config.symbols[0];mc.sym=S.sym;mc.load()}}
+ const errs=Object.entries(st.status.errors||{}).map(([k,v])=>k+': '+v);warn(errs.length?'注意：'+errs.join('；'):'');
  $('#cPhase').textContent=st.status.phase+(st.status.last_cycle?' · 预测 '+tm(st.status.last_cycle*1000):'');
  const t=st.telegram,c=$('#cTg');c.className='chip '+(t.enabled&&!t.err?'ok':t.enabled?'bad':'');c.textContent=t.enabled?(t.err?'电报异常':'电报已连接'):'电报未配置'}
 async function poll(){try{S.state=await api('/api/state');renderTop();renderWhaleList();if(S.whaleSel)renderWhaleAddr(S.whaleSel,'w'+S.whaleSel.slice(-4));renderChain();const v=(location.hash||'#market').slice(1);

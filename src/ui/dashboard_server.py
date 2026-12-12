@@ -103,9 +103,28 @@ WHALE3_ADDRESS = os.environ.get("TB_WHALE3_ADDRESS", "")
 WHALE3_MOVE_THRESHOLD_USD = float(os.environ.get("TB_WHALE3_MOVE_THRESHOLD_USD", "250000"))
 
 # ------------------------------ 配置 ------------------------------
-SYMBOLS = ("BTCUSDT", "ETHUSDT")
-NAMES = {"BTCUSDT": "BTC", "ETHUSDT": "ETH"}
-KEYS = ("BTC_short", "ETH_short", "BTC_long", "ETH_long")
+def _parse_symbols_env(raw: str) -> tuple[str, ...]:
+    """解析 TB_SYMBOLS（逗号分隔 USDT 现货标的，缺省 BTC/ETH）：只取 *USDT 且去重保序，全无效回退默认。"""
+    out: list[str] = []
+    for s in (raw or "").split(","):
+        s = s.strip().upper()
+        if s.endswith("USDT") and len(s) > 4 and s not in out:
+            out.append(s)
+    return tuple(out) or ("BTCUSDT", "ETHUSDT")
+
+
+def _short_of(sym: str) -> str:
+    return sym[:-4] if sym.endswith("USDT") else sym
+
+
+def _keys_for(symbols: tuple[str, ...]) -> tuple[str, ...]:
+    return tuple(f"{_short_of(s)}_short" for s in symbols) + tuple(f"{_short_of(s)}_long" for s in symbols)
+
+
+SYMBOLS = _parse_symbols_env(os.environ.get("TB_SYMBOLS", "BTCUSDT,ETHUSDT"))
+NAMES = {s: _short_of(s) for s in SYMBOLS}
+SHORT = dict(NAMES)
+KEYS = _keys_for(SYMBOLS)
 STOCKS = [s.strip().upper() for s in os.environ.get("TB_STOCKS", "NVDA,ANT,AAPL,AMZN,SPCX,GOOG,META,TSLA,AMD").split(",") if s.strip()]
 STOCKS_SEED = list(STOCKS)   # 默认关注列表（用户可增删，存 watch_stocks.json）
 CAPITAL = 10_000.0                     # 每个仓位的本金（USDT）
@@ -633,7 +652,7 @@ class DB:
 
 
 # ------------------------------ 模拟引擎 ------------------------------
-SYM = {"BTC": "BTCUSDT", "ETH": "ETHUSDT"}
+SYM = {NAMES[s]: s for s in SYMBOLS}
 HZ_LABEL = {"short": "未来1小时", "long": "未来15天"}
 
 
@@ -1136,8 +1155,13 @@ class Engine:
         if t - buf[0][0] < ALERT_WINDOW * 0.9:
             return
         ret = (price / buf[0][1] - 1) * 100
-        thr = ALERT_PCT[sym] if threshold is None else threshold
-        name = NAMES[sym] if display is None else display
+        if threshold is None:
+            thr = ALERT_PCT.get(sym)
+            if thr is None:  # 新增标的默认阈值（可用 TB_ALERT_<短名> 覆盖）
+                thr = float(os.environ.get(f"TB_ALERT_{NAMES.get(sym, '')}", "1.5"))
+        else:
+            thr = threshold
+        name = NAMES.get(sym, _short_of(sym) if sym.endswith("USDT") else sym) if display is None else display
         if abs(ret) >= thr:
             d = 1 if ret > 0 else -1
             crit = abs(ret) >= 2 * thr
@@ -1535,7 +1559,7 @@ class Engine:
             for hz, header in (("short", T["h1"]), ("long", T["h15"])):
                 lines.append("")
                 lines.append(header + (("（参考信息）" if zh else " (reference)") if hz == "long" else ""))
-                for n in ("BTC", "ETH"):
+                for n in [NAMES[s] for s in SYMBOLS]:
                     v = self.pred.get(f"{n}_{hz}")
                     if v:
                         cr = credibility(self.models[v["k"]].st_wf())
@@ -1677,8 +1701,9 @@ class Engine:
     def _risk_note(self, zh: bool = True) -> str | None:
         """全线低信度 或 短长线方向冲突时，返回一行风控建议；否则 None。"""
         levels, dirs = [], {}
+        _names = [NAMES[s] for s in SYMBOLS]
         for hz in ("short", "long"):
-            for n in ("BTC", "ETH"):
+            for n in _names:
                 v = self.pred.get(f"{n}_{hz}")
                 if not v:
                     continue
@@ -1687,7 +1712,7 @@ class Engine:
         if levels and all(l == "low" for l in levels):
             return ("当前全线低信度，建议轻仓观望，避免重仓追单。"
                     if zh else "All horizons low-confidence; consider light positions, avoid heavy chasing.")
-        for n in ("BTC", "ETH"):
+        for n in _names:
             s, l = dirs.get("short", {}).get(n), dirs.get("long", {}).get(n)
             if s is not None and l is not None and s != 0 and l != 0 and s != l:
                 return (f"{n} 短线与长线方向冲突，建议降低该标的仓位、等待信号一致。"
@@ -1768,8 +1793,8 @@ class Engine:
         # 参数
         try:
             sym = str(body.get("sym", "")).upper()
-            if sym not in ("BTC", "ETH"):
-                return {"error": "仅支持 BTC / ETH"}
+            if sym not in SHORT.values():
+                return {"error": "仅支持已配置标的（" + " / ".join(SHORT.values()) + "）"}
             qty = float(body.get("qty") or 0)
             price = float(body.get("price") or 0) or (self._px(sym) or 0)
             side = 1 if int(body.get("side", 1)) >= 0 else -1
@@ -2002,6 +2027,7 @@ class Engine:
                           "pnl": self.watchlist.pnl()},
                 "chain": {"recent": self.chain.recent(30), "pnl": self.chain.pnl_summary()},
                 "config": {"strict": STRICT, "cost_rt": COST_RT, "capital": CAPITAL, "edge_min": EDGE_MIN,
+                           "symbols": list(SYMBOLS), "shorts": SHORT,
                            "cycle": CYCLE_SEC, "next_cycle": self.status.get("last_cycle", 0) + CYCLE_SEC}})
 
     # ---------- 历史查询 ----------

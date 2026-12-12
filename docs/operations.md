@@ -121,6 +121,13 @@ PYTHONPATH=src .venv/bin/python -m run_ingest \
 - 开机未登录即启动需 `loginctl enable-linger $USER`（用户服务默认登录后启动）；可用 `loginctl show-user $USER -p Linger` 核验是否为 `Linger=yes`。
 - Docker 为可选路径（不强制迁移）：`docker-compose.yml` 仅绑 `127.0.0.1:8765`、挂载 `./data/dashboard:/app/data/dashboard`、env_file 可选；构建/运行命令为 `docker compose build && docker compose up -d`。镜像与 systemd 路径共用同一数据目录格式，密钥仍走宿主 env 文件。
 
+### 2.6 可配置标的（阶段 5 子项 2）
+
+- 环境变量 `TB_SYMBOLS`（逗号分隔 `*USDT` 现货标的，缺省 `BTCUSDT,ETHUSDT`）在启动时解析为 `SYMBOLS/NAMES/SHORT/KEYS/SYM` 并驱动行情轮询、预测模型、模拟仓位、告警、历史查询与看板（前端从 `/api/state.config.symbols` 动态构建标的切换与短名映射，历史图颜色带回退色板）。新增标的只需改此配置并重启服务，不改代码。
+- 告警阈值：BTC/ETH 沿用既有值，其余标的取 `TB_ALERT_<短名>`（如 `TB_ALERT_SOL=1.2`），缺省 1.5%；告警中心/事件落盘按通用 key（`{sym}:{direction}`）自动适配。
+- 校准与反馈：`/api/calibration` 与阶段 3 反馈报告按全部 live 已结算记录统计（冻结映射点仍为 BTC/ETH 时期导出，新增标的样本不足时不单独拆分，状态接口可见总样本）；反馈脚本的 `symbol_of` 已泛化为 `短名_周期→短名USDT`。
+- 手动账户仅接受已配置标的短名（`account_trade` 与前端表单同口径），`compute_accounts` 接受合法短名持仓并跳过非法符号。
+
 ### 3. 备份与恢复说明
 
 需要备份的数据分两部分：
