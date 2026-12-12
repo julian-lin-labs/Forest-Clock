@@ -19,7 +19,7 @@ import ui.dashboard_server as ds
 _GLOBALS = {
     "document", "window", "console", "Math", "JSON", "Date", "Promise", "Number", "String",
     "Boolean", "Array", "Object", "Symbol", "Error", "parseFloat", "parseInt", "isFinite",
-    "isNaN", "setTimeout", "setInterval", "clearTimeout", "clearInterval", "fetch", "location",
+    "isNaN", "setTimeout", "setInterval", "clearTimeout", "clearInterval", "fetch", "location", "scrollY",
     "navigator", "confirm", "prompt", "alert", "encodeURIComponent", "decodeURIComponent",
     "getComputedStyle", "performance", "AbortController", "undefined", "true", "false", "null",
 }
@@ -87,7 +87,7 @@ def _extract_function(src: str, name: str) -> str:
 @pytest.mark.skipif(shutil.which("node") is None, reason="node 不可用")
 def test_render_whale_list_smoke(tmp_path):
     """运行时冒烟：4 个地址（普通态 + 门槛编辑态）跑 renderWhaleList 不抛 ReferenceError。"""
-    src = re.findall(r"<script[^>]*>(.*?)</script>", ds.PAGE, re.S)[1]
+    src = next(s for s in re.findall(r"<script[^>]*>(.*?)</script>", ds.PAGE, re.S) if "function renderWhaleList" in s)
     fn = "\n".join(_extract_function(src, n) for n in ("renderWhaleList", "renderTop", "renderCards", "renderAlerts", "renderRisk"))
     harness = """
 const _boxes={};

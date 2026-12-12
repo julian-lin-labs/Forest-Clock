@@ -163,8 +163,16 @@ ALERT_SNOOZE_MAX_MIN = 1440
 CHAIN_PUSH_MIN_USD = float(os.environ.get("TB_CHAIN_PUSH_MIN_USD", "100000"))  # 链上事件推送金额门槛（美元，阶段 5 排队项）
 
 
-def _alert_type_enabled(atype: str) -> bool:
-    """阶段 6 子项 2 的类型级开关：TB_ALERT_PUSH_<TYPE>=0 时该类只落盘不推送（默认开）。"""
+def _alert_type_enabled(atype: str, dirp=None) -> bool:
+    """类型级开关（阶段 6 子项 2 + 阶段 7 设置面板）：`alert_type_switches.json` 文件值优先，
+    其次环境变量 TB_ALERT_PUSH_<TYPE>，缺省开。文件由 /api/settings/alert-type 写入落盘。"""
+    if dirp:
+        try:
+            data = json.loads((Path(dirp) / "alert_type_switches.json").read_text(encoding="utf-8"))
+            if atype in data:
+                return bool(data[atype])
+        except (OSError, ValueError):
+            pass
     return os.environ.get(f"TB_ALERT_PUSH_{atype.upper()}", "1") != "0"
 FEEDS = {
     "CoinDesk": "https://www.coindesk.com/arc/outboundfeeds/rss/",
@@ -1182,7 +1190,7 @@ class Engine:
         被门控抑制时**仍落盘**（channels=importance:*;suppressed:*），历史不丢、可回放核对。
         """
         imp = "critical" if critical else "normal"
-        if not _alert_type_enabled(atype):
+        if not _alert_type_enabled(atype, getattr(self, "dir", None)):
             self._record_alert_event(atype, key, direction, text[:120], symbol=symbol, price=price,
                                      channels=f"importance:{imp};suppressed:disabled_by_config")
             return
@@ -1789,7 +1797,7 @@ class Engine:
         wdir = _event_direction(event.get("side"))
         wcrit = abs(float(event.get("delta_usd") or 0)) >= 250_000
         wimp = "critical" if wcrit else "normal"
-        if not _alert_type_enabled("whale"):
+        if not _alert_type_enabled("whale", getattr(self, "dir", None)):
             self._record_alert_event("whale", wkey, wdir, text, symbol=event.get("coin"),
                                      channels=f"importance:{wimp};suppressed:disabled_by_config")
             return
@@ -1832,7 +1840,7 @@ class Engine:
             self._record_alert_event("chain", ckey, None, text, symbol=event.get("asset"),
                                      channels=f"importance:{cimp};suppressed:below_threshold")
             return
-        if not _alert_type_enabled("chain"):
+        if not _alert_type_enabled("chain", getattr(self, "dir", None)):
             self._record_alert_event("chain", ckey, None, text, symbol=event.get("asset"),
                                      channels=f"importance:{cimp};suppressed:disabled_by_config")
             return
@@ -2771,6 +2779,7 @@ class Handler(BaseHTTPRequestHandler):
         path = urllib.parse.urlparse(self.path).path
         if path not in ("/api/ping", "/api/watch", "/api/mypos", "/api/refresh",
                         "/api/whale/add", "/api/whale/remove", "/api/whale/config",
+                        "/api/settings/alert-type",
                         "/api/alerts/ack", "/api/alerts/snooze", "/api/alerts/clear"):
             return self._json(405, {"error": "不支持 POST"})
         try:
@@ -2802,6 +2811,24 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     ent = eng.alert_clear(atype, akey, direction)
                 return self._json(200, {"ok": True, "control": ent})
+            if path == "/api/settings/alert-type":
+                eng = self.engine
+                atype = str(body.get("type", "")).strip()
+                if atype not in ALERT_TYPES or not isinstance(body.get("enabled"), bool):
+                    return self._json(400, {"error": "type/enabled 不合法"})
+                spath = Path(eng.dir) / "alert_type_switches.json"
+                try:
+                    cur = json.loads(spath.read_text(encoding="utf-8"))
+                    if not isinstance(cur, dict):
+                        cur = {}
+                except (OSError, ValueError):
+                    cur = {}
+                cur[atype] = body["enabled"]
+                spath.parent.mkdir(parents=True, exist_ok=True)
+                _tmp = spath.with_suffix(".json.tmp")
+                _tmp.write_text(json.dumps(cur, ensure_ascii=False), encoding="utf-8")
+                _tmp.replace(spath)
+                return self._json(200, {"ok": True, "alert_types": {t: _alert_type_enabled(t, eng.dir) for t in ALERT_TYPES}})
             if path == "/api/refresh":
                 eng = self.engine
                 for fn in (lambda: eng.tick(), eng.chain._tick):
@@ -2904,6 +2931,11 @@ class Handler(BaseHTTPRequestHandler):
                                         "errors": eng.status["errors"], "health": health,
                                         "own_health": eng.own_health_snapshot(),
                                         "threads": eng.thread_status()})
+            if u.path == "/api/settings":
+                eng = self.engine
+                return self._json(200, {
+                    "alert_types": {t: _alert_type_enabled(t, getattr(eng, "dir", None)) for t in ALERT_TYPES},
+                    "whales": (eng.watchlist.list() if hasattr(eng, "watchlist") else [])})
             if u.path == "/api/data_quality":
                 return self._json(200, eng.data_quality())
             if u.path == "/api/state":

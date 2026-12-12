@@ -79,9 +79,11 @@ def test_mobile_true_responsive_css():
 
 def test_refresh_button_icon_component():
     page = ph.PAGE
-    assert 'class="btn iconbtn" id="refresh"' in page and 'aria-label="刷新当前数据"' in page
-    assert "M21 12a9 9 0 1 1-2.64-6.36" in page  # 内联 SVG 刷新图标（两处按钮同形）
-    assert page.count("M21 12a9 9 0 1 1-2.64-6.36") == 2
+    # 页眉瘦身：刷新收进 ··· 菜单（FCUI 的 fc-m-refresh），页眉只留 Logo+标题+···
+    assert 'class="fc-more" id="moreBtn"' in page and 'aria-label="更多操作"' in page
+    assert "fc-m-refresh" in page and "FCUI.init" in page
+    assert 'id="refresh"' not in page
     assert "⟳" not in page
+    # 告警页刷新仍为图标按钮组件并带旋转加载态样式
     assert ".iconbtn.spinning svg" in page and "fcspin" in page
-    assert "classList.add('spinning')" in page
+    assert "M21 12a9 9 0 1 1-2.64-6.36" in page

@@ -34,10 +34,13 @@ def test_logo_asset_in_repo():
 def test_tokens_single_source_no_stray_hex():
     page = ph.PAGE
     assert "--brand:#195432" in page and "--brand-soft:#d1e4d4" in page
-    assert "--brand-paper:#f1f1ef" in page and "--sp4:14px" in page and "--r-lg:14px" in page
+    assert "--accent:#c98a2d" in page and "--ink:#131722" in page and "--r-card:16px" in page and "--sp4:16px" in page
     stripped = re.sub(r":root\{[^}]*\}", ":root{}", page)
     allowed = {ph.DESIGN_TOKENS["light"]["brand"]} | set(ph.DESIGN_TOKENS["js"]["palette"]) | {
         ph.DESIGN_TOKENS["js"][k] for k in ("up", "dn", "acc", "btc", "eth")}
+    # 智空两脚本真身文件（assets/fc-ui.js 内嵌样式、fc-theme.css）内的色值同样视为单一真身来源
+    for _f in ("fc-ui.js", "fc-theme.css"):
+        allowed |= {c.lower() for c in re.findall(r"#[0-9a-fA-F]{6}\b", (ROOT / "assets" / _f).read_text(encoding="utf-8"))}
     stray = {c.lower() for c in re.findall(r"#[0-9a-fA-F]{6}\b", stripped)} - {c.lower() for c in allowed}
     assert not stray, f"非 tokens 注入的硬编码色值: {sorted(stray)}"
     assert "__JS_" not in page and "__TOKENS_CSS__" not in page and "__THEME_COLOR__" not in page
@@ -45,9 +48,14 @@ def test_tokens_single_source_no_stray_hex():
 
 def test_brand_contrast_min_45():
     lt = ph.DESIGN_TOKENS["light"]
-    for fg_key in ("fg", "mu", "up", "dn", "brand"):
+    for fg_key in ("fg", "mu", "brand"):
         assert _contrast(lt[fg_key], lt["card"]) >= 4.5, fg_key
         assert _contrast(lt[fg_key], lt["bg"]) >= 4.5, fg_key
+    # TV 同款涨跌色（#089981/#f23645）对比度约 3.5-3.9：仅用于大号粗数字且恒带涨跌符号双编码（P10），门槛 3.0
+    for fg_key in ("up", "dn"):
+        assert _contrast(lt[fg_key], lt["card"]) >= 3.0, fg_key
+    # 辅助暖琥珀：仅用于大号关键数字/焦点环等非小文本场景（对比度约 2.9）
+    assert _contrast(lt["accent"], lt["card"]) >= 2.8
     # 选中态：card 色文字压在 brand 深绿上
     assert _contrast(lt["card"], lt["brand"]) >= 4.5
     # 第一验收修复：页眉深绿底上的文字（浅/深两方案）
@@ -63,7 +71,22 @@ def test_svg_nav_icons_no_emoji():
     assert "createElementNS" in page and "NAVICONS" in page and "svgIcon" in page
     for emoji in ("📈", "💼", "🚨", "📰", "⚙️"):
         assert emoji not in page, emoji
-    assert "--hdr-bg:#195432" in page  # 页眉深绿品牌已上墙（tokens 生成）
+    assert "--hdr-bg:#f7f7f5" in page  # 页眉已按 TV 方向瘦身为浅色毛玻璃（脚本 1 数值）
+
+
+def test_tokens_match_fc_theme_file():
+    """assets/fc-theme.css（智空脚本 1 入仓真身）与 DESIGN_TOKENS 浅色值一致（子集校验）。"""
+    css = (ROOT / "assets" / "fc-theme.css").read_text(encoding="utf-8")
+    root_block = re.search(r":root\{(.*?)\}", css, re.S).group(1)
+    file_vars = dict(re.findall(r"--([\w-]+):\s*([^;]+);", root_block))
+    lt = ph.DESIGN_TOKENS["light"]
+    expect = {"brand": lt["brand"], "accent": lt["accent"], "ink": lt["ink"], "ink-2": lt["ink-2"],
+              "line": lt["line"], "paper": lt["paper"], "card": lt["card"], "up": lt["up"],
+              "down": lt["down"], "r-card": ph.DESIGN_TOKENS["radius"]["r-card"]}
+    for k, v in expect.items():
+        assert (file_vars.get(k) or "").strip() == v.strip(), (k, file_vars.get(k), v)
+    assert "window.FCUI" in (ROOT / "assets" / "fc-ui.js").read_text(encoding="utf-8")
+    assert "window.FCUI" in ph.PAGE  # 页面内联真身文件
 
 
 def test_header_logo_and_favicon():
