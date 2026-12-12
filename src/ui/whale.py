@@ -273,7 +273,7 @@ class HyperliquidWhale:
                 entry_px = close_px
                 if close_px is not None and prev_entry:
                     pnl_est = round((close_px - prev_entry) * abs(prev) * (1 if prev > 0 else -1), 2)
-            events.append({"kind": kind, "coin": coin, "side": p["side"], "label": self.label,
+            events.append({"kind": kind, "coin": coin, "side": p["side"], "label": self.label, "address": self.address,
                            "szi": p["szi"], "prev_szi": prev, "delta_szi": delta,
                            "entry_px": entry_px, "prev_entry_px": prev_entry, "close_px": close_px, "pnl_est": pnl_est,
                            "pnl_basis": pnl_basis,
@@ -303,7 +303,7 @@ class HyperliquidWhale:
                 prev_entry = self._prev_get(prev_raw, "open_avg_px") or self._prev_get(prev_raw, "entry_px")
                 pnl_est = (round((close_px - prev_entry) * abs(prev) * (1 if prev > 0 else -1), 2)
                            if close_px is not None and prev_entry else None)
-                events.append({"kind": "平仓", "coin": coin, "side": "-", "label": self.label,
+                events.append({"kind": "平仓", "coin": coin, "side": "-", "label": self.label, "address": self.address,
                                "szi": 0.0, "prev_szi": prev, "delta_szi": -prev, "entry_px": close_px, "prev_entry_px": prev_entry,
                                "close_px": close_px, "pnl_est": pnl_est, "pnl_basis": pnl_basis,
                                "notional": 0.0, "delta_usd": abs(prev) * close_px if close_px else 0.0,
@@ -335,11 +335,17 @@ class HyperliquidWhale:
             for e in events:
                 e["ts"] = (open_ms_map.get(e["coin"]) or int(now_s * 1000)) / 1000.0
                 e["trade_s"] = e["ts"]   # 明确：这是成交时间
-            self._prev_positions = {p["coin"]: {
+            _new_prev = {p["coin"]: {
                 "szi": p["szi"], "entry_px": p.get("entry_px"),
                 "open_avg_px": p.get("open_avg_px"), "upnl": p.get("upnl"),
                 "mark_px": p.get("mark_px"), "leverage": p.get("leverage"),
                 "side": p.get("side")} for p in state["positions"]}
+            # 暂缺保留：本轮缺失但未达确认平仓（缺失计数<2）的仓位保留在 _prev 里，
+            # 数据抖动恢复后按原仓位比对，不会误报「新开仓」（xyz:SPCX 误判即此因）。
+            for _coin, _praw in self._prev_positions.items():
+                if _coin not in _new_prev and self._absent_streak.get(_coin, 0) < 2:
+                    _new_prev[_coin] = _praw
+            self._prev_positions = _new_prev
             self.snapshot = state
             if self.joined_account_value is None:
                 self.joined_account_value = state.get("account_value", 0)

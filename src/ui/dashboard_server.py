@@ -1813,6 +1813,30 @@ class Engine:
     _FC_KIND = {"新开仓": "open", "加仓": "add", "减仓": "reduce", "平仓": "close", "方向反转": "reverse"}
     _FC_COIN = {"BTC": "比特币", "ETH": "以太坊"}
 
+    @staticmethod
+    def _fc_coin_cn(coin):
+        """币种人话：xyz:SPCX → SPCX（xyz 市场）；BTC/ETH 中文名。"""
+        c = str(coin or "")
+        if ":" in c:
+            venue, code = c.split(":", 1)
+            return f"{code}（{venue} 市场）"
+        return {"BTC": "比特币", "ETH": "以太坊"}.get(c, c)
+
+    def _whale_for_event(self, event):
+        """由事件解析巨鲸实例与地址：优先事件 address 字段，缺失按标签回退匹配关注列表。"""
+        if not hasattr(self, "watchlist"):
+            return None, event.get("address", "")
+        addr = event.get("address", "") or ""
+        w = self.watchlist.get(addr) if addr else None
+        if w is None and event.get("label"):
+            _list = getattr(self.watchlist, "list", None)
+            for item in (_list() if callable(_list) else []):
+                if item.get("label") == event["label"]:
+                    addr = item.get("address", addr) or addr
+                    w = self.watchlist.get(addr)
+                    break
+        return w, addr
+
     def _whale_history(self):
         """巨鲸历史台账（design/impl/fc_whale_history.py 接入）。无 dir 的桩引擎返回 None。"""
         h = getattr(self, "_whale_hist_obj", None)
@@ -1879,7 +1903,7 @@ class Engine:
         if not kind:
             return None
         coin = event.get("coin") or ""
-        coin_cn = self._FC_COIN.get(coin, coin)
+        coin_cn = self._fc_coin_cn(coin)
         if event.get("side") in ("多", "空"):
             side = "long" if event["side"] == "多" else "short"
         else:
@@ -1923,10 +1947,22 @@ class Engine:
             e2["add_count"] = cnt + 1
             e2["total_qty"] = abs(float(event.get("szi") or 0))
             e2["avg_px"] = snap_pos.get("open_avg_px") or snap_pos.get("entry_px") or e2["entry_px"]
+        _ev_szi = float(event.get("szi") or 0)
+        if kind in ("open", "add"):
+            # impl 以 realized_pnl 缺失时才回退读 floating_pnl：开仓/加仓不设 realized 键，浮盈亏才显示
+            e2.pop("realized_pnl", None)
         if positions:
-            top = "、".join(f"{self._FC_COIN.get(pp.get('coin', ''), pp.get('coin', ''))}{'做多' if pp.get('side') == '多' else '做空'}单"
-                            for pp in sorted(positions, key=lambda x: -(x.get("notional") or 0))[:2])
+            _sorted = sorted(positions, key=lambda x: -(x.get("notional") or 0))
+            _top = _sorted[:2]
+            if _ev_szi and not any(pp.get("coin") == coin for pp in _top):
+                _top = [{"coin": coin, "side": "多" if _ev_szi > 0 else "空"}] + _top[:1]
+            top = "、".join(f"{self._fc_coin_cn(pp.get('coin', ''))}{'做多' if pp.get('side') == '多' else '做空'}单" for pp in _top)
             e2["now"] = f"还持有：{top}" + (f"等 {len(positions)} 条仓位" if len(positions) > 2 else f"共 {len(positions)} 条仓位")
+        elif _ev_szi:
+            # 快照暂缺时以事件仓位为准（标题动词与现状必须自洽）
+            _q = abs(_ev_szi)
+            _qs = f"{_q:,.0f}" if _q >= 1000 else (f"{_q:,.4f}".rstrip("0").rstrip(".") or "0")
+            e2["now"] = f"还持有：{coin_cn}{'做多' if _ev_szi > 0 else '做空'} {_qs} 个"
         else:
             e2["now"] = "已无持仓"
         return fc_format_whale_change(e2)
@@ -2045,7 +2081,7 @@ class Engine:
                     ev = hist.db.execute("SELECT kind, coin, side FROM whale_event WHERE address=? AND ts>? ORDER BY ts DESC LIMIT 1", (addr, now - 3600)).fetchone()
                     if ev:
                         vb = {"open": "开仓了", "add": "加仓了", "reduce": "减仓了", "close": "平仓了", "reverse": "反转了"}.get(ev[0], "")
-                        action = f"{vb}{coin_cn_map.get(ev[1] or '', ev[1] or '')}" + (f"{'做多' if ev[2] == 'long' else '做空'}单" if ev[0] != "reverse" else "仓位")
+                        action = f"{vb}{self._fc_coin_cn(ev[1] or '')}" + (f"{'做多' if ev[2] == 'long' else '做空'}单" if ev[0] != "reverse" else "仓位")
                 except Exception:
                     pass
             if not positions:
@@ -2053,7 +2089,7 @@ class Engine:
             else:
                 if len(positions) == 1:
                     p0 = positions[0]
-                    summary = f"持仓{'做多' if p0.get('side') == '多' else '做空'}{coin_cn_map.get(p0.get('coin', ''), p0.get('coin', ''))}"
+                    summary = f"持仓{'做多' if p0.get('side') == '多' else '做空'}{self._fc_coin_cn(p0.get('coin', ''))}"
                 else:
                     summary = f"{len(positions)} 条仓位"
                 whales.append({"name": label, "positions": positions, "summary": summary,
@@ -2085,14 +2121,12 @@ class Engine:
 
     def _on_whale_event(self, event: dict) -> None:
         """巨鲸异动：根据地址配置决定是否发电报/邮件；邮件在免打扰时段全静默。"""
-        self._hist_record_event(event, event.get("address", ""))
+        w, addr = self._whale_for_event(event)
+        self._hist_record_event(event, addr)
         try:
-            _w0 = self.watchlist.get(event.get("address", "")) if hasattr(self, "watchlist") and event.get("address") else None
-            text = self._fc_whale_text(event, _w0) or format_event(event)
+            text = self._fc_whale_text(event, w) or format_event(event)
         except Exception:
             text = format_event(event)
-        addr = event.get("address", "")
-        w = self.watchlist.get(addr) if hasattr(self, "watchlist") else None
         send_tg = w.notify_tg if w else True
         send_email = w.notify_email if w else True
         wkey = f"{event.get('label','')}:{event.get('kind','')}:{event.get('coin','')}"  # 事件无 address 字段，用标签+类型+币种作中心键

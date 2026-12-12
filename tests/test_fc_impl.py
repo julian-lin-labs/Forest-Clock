@@ -132,3 +132,79 @@ def test_backfill_creates_profiles(tmp_path):
     assert row == ("巨鲸乙", 1690000000, 5000)
     snap = hist.db.execute("SELECT account_value, floating_pnl FROM whale_snapshot WHERE address='0xB'").fetchone()
     assert snap == (100000, 123.0)
+
+
+def test_qty_and_coin_humanized_no_scientific():
+    txt = format_whale_change({
+        "whale": "巨鲸3号", "kind": "open", "coin": "xyz:SPCX", "side": "short",
+        "qty": 62020.0, "notional": 8637776.0, "entry_px": 139.28, "entry_time": "12月12日 16:43",
+        "floating_pnl": -12000.0, "now": "还持有：SPCX（xyz 市场）做空 62,020 个"})
+    assert "币种：SPCX（xyz 市场）做空" in txt
+    assert "数量：62,020 个" in txt and "e+" not in txt and "E+" not in txt
+    txt2 = format_whale_change({
+        "whale": "巨鲸3号", "kind": "add", "coin": "BTC", "side": "long",
+        "qty": 280.829, "notional": 13000000.0, "entry_px": 47000.0,
+        "add_count": 3, "total_qty": 62020.0, "avg_px": 46500.0, "floating_pnl": 100.0})
+    assert "数量：280.829 个" in txt2
+    assert "累计 62,020 个" in txt2 and "e+" not in txt2
+
+
+def test_fc_whale_text_now_consistent_when_snapshot_empty(tmp_path):
+    """快照暂缺/事件无 address 时，开仓汇报现状必须与事件仓位自洽，不得写已无持仓。"""
+    eng = ds.Engine.__new__(ds.Engine)
+    eng.dir = str(tmp_path)
+    W = _stub_wallet()
+    class WL:
+        def list(self):
+            return [{"address": "0xABC", "label": "巨鲸3号"}]
+
+        def get(self, a):
+            return W({"ok": True, "positions": []}) if a == "0xABC" else None
+    eng.watchlist = WL()
+    ev = {"kind": "新开仓", "coin": "xyz:SPCX", "side": "空", "label": "巨鲸3号",
+          "szi": -62020.0, "prev_szi": 0.0, "delta_szi": -62020.0,
+          "entry_px": 139.28, "prev_entry_px": None, "close_px": None,
+          "pnl_est": None, "pnl_basis": None, "delta_usd": 8637776.0, "ts": 1700000000}
+    w, addr = eng._whale_for_event(ev)
+    assert addr == "0xABC" and w is not None  # 无 address 字段时按标签回退解析
+    txt = eng._fc_whale_text(ev, w)
+    assert "🐋 巨鲸3号 · 开仓" in txt
+    assert "币种：SPCX（xyz 市场）做空" in txt
+    assert "数量：62,020 个" in txt
+    assert "已无持仓" not in txt
+    assert "它现在：还持有：SPCX（xyz 市场）做空 62,020 个" in txt
+
+
+def test_whale_detect_retains_prev_during_one_tick_gap():
+    """仓位暂缺一轮后恢复同仓位：不得误报新开仓；连续两轮缺失才确认平仓；事件带 address。"""
+    from ui.whale import HyperliquidWhale
+    w = HyperliquidWhale(address="0xABC", label="巨鲸3号")
+    pos = {"coin": "xyz:SPCX", "szi": -62020.0, "side": "空", "entry_px": 139.28,
+           "open_avg_px": 139.28, "upnl": -100.0, "mark_px": 139.3, "leverage": 5,
+           "liq_px": None, "notional": 8637776.0}
+    w._prev_positions = {"xyz:SPCX": {"szi": -62020.0, "entry_px": 139.28, "open_avg_px": 139.28,
+                                      "upnl": -100.0, "mark_px": 139.3, "leverage": 5, "side": "空"}}
+    w._primed = True
+    w.snapshot = {"ok": True, "positions": [], "ts": 0}
+    events = []
+    w._on_event = events.append
+    w._fetch_fills = lambda: []
+    w._fetch_marks = lambda: {}
+    w._fetch_state = lambda: {"ok": True, "account_value": 1000, "margin_used": 0,
+                              "xyz_account_value": 0, "positions": [dict(pos)], "ts": 0}
+    w._tick()
+    assert events == [] and "xyz:SPCX" in w._prev_positions
+    w._fetch_state = lambda: {"ok": True, "account_value": 1000, "margin_used": 0,
+                              "xyz_account_value": 0, "positions": [], "ts": 0}
+    w._tick()  # 缺失第 1 轮：不报平仓，且 _prev 保留该仓位
+    assert events == [] and "xyz:SPCX" in w._prev_positions
+    w._fetch_state = lambda: {"ok": True, "account_value": 1000, "margin_used": 0,
+                              "xyz_account_value": 0, "positions": [dict(pos)], "ts": 0}
+    w._tick()  # 恢复同仓位：不得误报新开仓
+    assert events == [], events
+    w._fetch_state = lambda: {"ok": True, "account_value": 1000, "margin_used": 0,
+                              "xyz_account_value": 0, "positions": [], "ts": 0}
+    w._tick()
+    w._tick()  # 连续两轮缺失 → 确认平仓一次
+    assert [e["kind"] for e in events] == ["平仓"]
+    assert events[0].get("address") == "0xABC"
