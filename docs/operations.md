@@ -131,8 +131,14 @@ PYTHONPATH=src .venv/bin/python -m run_ingest \
 ### 2.7 美股基本面快照（阶段 5 子项 3）
 
 - 数据源 `src/ui/fundamentals.py`：SEC EDGAR `company_tickers.json` 映射代码→CIK，再拉 `companyfacts` 的 us-gaap/dei 事实（公开接口、无需密钥；User-Agent 可经 `TB_SEC_USER_AGENT` 覆盖）。Yahoo `quoteSummary` 需 crumb（实测 401），不采用、不编造。
-- 字段口径：年报营收/净利润/经营现金流/摊薄 EPS 取最近一份 10-K（按 filed 选最新），另给最近一季营收/净利润；市值估算 = 最新股本 × 当前价，PE = 价格/年报 EPS（仅 EPS>0，非 TTM），下次财报日 SEC 无前瞻日历恒为 null 并写入 gaps。非 SEC 代码映射不到 CIK 时 `ok=false` 如实标注。
+- 字段口径：年报营收/净利润/经营现金流/摊薄 EPS 取最近一份 10-K（按 filed 选最新）；最近一季为 10-Q 年初至今(YTD)累计相减得到的单季值（`basis=single_quarter_ytd_diff`，`ytd_value` 备查；Q1 无前值时即单季），营收单季 ≤0 弃用并留痕——不得把 YTD 累计直接标成单季。
 - 接口 `GET /api/stocks/fundamentals?symbol=`（必须在关注列表）经 `Engine.stock_fundamentals`，6h 内存缓存，响应带 `fetched_at/as_of/stale` 与来源；看板股票页图表下方 `#fundbox` 展示（前端 5min 缓存、切代码即拉取）。只读不进决策。
+
+### 2.8 券商模拟盘只读同步（阶段 5 子项 4）
+
+- 适配器 `src/ui/broker_sync.py`：默认未配置禁用；配置 `TB_BROKER_SYNC_URL`（可选 `TB_BROKER_SYNC_TOKEN` Bearer）后以 GET 拉取只读 JSON 端点并归一化持仓（契约见模块 docstring：`positions[].sym|symbol/qty|size/side|direction/entry|entry_px|avg_px/leverage/margin`，顶层可选 `account_value/cash/as_of`）。模块只发 GET，不含任何 POST/下单路径（测试静态断言）。
+- 面板口径：`GET /api/risk` 的 `broker` 段与手动账户、策略模拟仓**分开标注**；60s 缓存，拉取失败回退上次成功快照并标 `stale=true`（无成功历史则 `ok=false`），未配置时 `configured=false`。看板风险卡在持仓页与告警页均有券商段落展示。
+- 未指定具体券商与凭证前不臆测其私有接口：接入真实券商时只需实现其只读端点到上述契约的映射（或在本适配器加该券商的字段映射），凭证只放宿主环境文件。
 
 ### 3. 备份与恢复说明
 

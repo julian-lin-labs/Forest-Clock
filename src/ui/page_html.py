@@ -681,7 +681,7 @@ function renderStocks(force){const st=S.state;if(!st)return;const q=st.stocks.q;
  const d=q[sc.sym]||{};$('#snm').textContent=sc.sym;$('#spx').textContent=d.price!=null?fmt(d.price):'—';const c=$('#schg');c.className=d.chg_pct==null?'mu':cls(d.chg_pct);c.textContent=d.chg_pct==null?'':sg(d.chg_pct)+'% 今日';loadFund()}
 function renderFund(f){const b=$('#fundbox');if(!b)return;
  const usd=v=>v==null?'—':(Math.abs(v)>=1e9?'$'+fmt(v/1e9,2)+'B':Math.abs(v)>=1e6?'$'+fmt(v/1e6,1)+'M':'$'+fmt(v,0));
- const when=o=>o?('（截至 '+o.period_end+' · '+o.form+'）'):'';
+ const when=o=>o?('（截至 '+o.period_end+' · '+o.form+(o.basis==='single_quarter_ytd_diff'?' · 单季(累计相减)':o.basis==='ytd_as_reported'?' · 累计口径':'')+'）'):'';
  if(!f||!f.ok){b.replaceChildren(h('div',{},'基本面暂不可用：'+((f&&f.error)||'未知')),h('div',{class:'sub'},'数据源 SEC EDGAR · as_of '+(f&&f.as_of?tm(f.as_of*1000,true):'—')));return}
  const A=f.annual||{},Q=f.latest_quarter||{};
  b.replaceChildren(h('div',{},h('b',{},f.company||f.symbol),h('span',{class:'sub'},' 基本面快照（SEC EDGAR 年报）· as_of '+tm((f.as_of||0)*1000,true)+(f.stale?' · 可能过期':''))),

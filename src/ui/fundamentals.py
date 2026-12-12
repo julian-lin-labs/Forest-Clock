@@ -57,6 +57,57 @@ def _latest(entries: list, forms: set | None = None):
     return {"value": e.get("val"), "period_end": e.get("end"), "filed": e.get("filed"), "form": e.get("form")}
 
 
+def _single_quarter(gaap: dict, concepts: list[str]):
+    """10-Q 多为年初至今(YTD)累计口径：单季 = 本期YTD − 上一期YTD（同财年内按期末日排序相邻相减）。
+
+    无上一期（Q1）时 YTD 本身即单季。返回含 basis/ytd_value 备查；营收单季 ≤0 时调用方应弃用（见 parse_snapshot）。
+    """
+    # 先按概念取各自最新 10-Q，再在概念间按 filed 取最新（与年报同一跨概念规则）
+    best_entries = None
+    best_filed = ""
+    for c in concepts:
+        node = gaap.get(c) or {}
+        for unit_key in ("USD", "USD/shares"):
+            entries = (node.get("units") or {}).get(unit_key)
+            if not entries:
+                continue
+            qs = [e for e in entries if e.get("form") == "10-Q"]
+            if not qs:
+                continue
+            latest_filed = max((e.get("filed") or "") for e in qs)
+            if latest_filed > best_filed:
+                best_filed, best_entries = latest_filed, entries
+    if not best_entries:
+        return None
+    qs = sorted((e for e in best_entries if e.get("form") == "10-Q"),
+                key=lambda x: (x.get("end") or "", x.get("filed") or ""))
+    # 同一期末日可能同时有单季条目与 YTD 累计条目（及更正申报）：先取 filed 最新，
+    # 再优先区间最长者（YTD 累计），避免把单季条目再减一次前值。
+    by_end: dict[str, dict] = {}
+    for e in qs:
+        k = e.get("end") or ""
+        cur = by_end.get(k)
+        if cur is None or (e.get("filed") or "") > (cur.get("filed") or "") or (
+                (e.get("filed") or "") == (cur.get("filed") or "")
+                and (e.get("start") or "9999") < (cur.get("start") or "9999")):
+            by_end[k] = e
+    periods = [by_end[k] for k in sorted(by_end)]
+    latest = periods[-1]
+    prior = None
+    if len(periods) > 1:
+        cand = periods[-2]
+        if cand.get("fy") == latest.get("fy"):
+            prior = cand
+    out = {"value": latest.get("val"), "period_end": latest.get("end"), "filed": latest.get("filed"),
+           "form": latest.get("form"), "basis": "ytd_as_reported", "ytd_value": latest.get("val")}
+    if prior is not None and latest.get("val") is not None and prior.get("val") is not None:
+        out["value"] = latest["val"] - prior["val"]
+        out["basis"] = "single_quarter_ytd_diff"
+        out["prior_ytd_value"] = prior["val"]
+        out["prior_period_end"] = prior.get("end")
+    return out
+
+
 def _fact(ns: dict, concepts: list[str], forms: set | None = None):
     """跨候选概念取 filed 最新的一条（发行方会换标签：如 NVDA 营收近年用 Revenues 而非旧标签）。"""
     best = None
@@ -84,9 +135,15 @@ def parse_snapshot(symbol: str, facts: dict, price: float | None = None) -> dict
         "eps_diluted": _fact(gaap, _EPS_DILUTED, {"10-K"}),
     }
     latest_q = {
-        "revenue_quarter": _fact(gaap, _REVENUE, {"10-Q"}),
-        "net_income_quarter": _fact(gaap, _NET_INCOME, {"10-Q"}),
+        "revenue_quarter": _single_quarter(gaap, _REVENUE),
+        "net_income_quarter": _single_quarter(gaap, _NET_INCOME),
     }
+    # 单季营收 sanity：≤0 视为口径异常弃用并留痕（防止累计口径误标或相减出负）
+    rq = latest_q["revenue_quarter"]
+    _rev_gaps: list[str] = []
+    if rq is not None and rq.get("value") is not None and rq["value"] <= 0:
+        _rev_gaps.append("最近一季营收由 YTD 累计相减得非正数，已弃用该值（ytd_value 备查）。")
+        latest_q["revenue_quarter"] = None
     shares = _fact(dei, ["EntityCommonStockSharesOutstanding"]) or _fact(gaap, ["CommonStockSharesOutstanding"])
     market_cap = pe = None
     if shares and shares.get("value") and price:
@@ -94,7 +151,7 @@ def parse_snapshot(symbol: str, facts: dict, price: float | None = None) -> dict
     eps = (annual.get("eps_diluted") or {}).get("value")
     if price and eps and eps > 0:
         pe = price / eps
-    gaps = ["SEC 无前瞻财报日历：下次财报日不可得（next_earnings=null）。"]
+    gaps = ["SEC 无前瞻财报日历：下次财报日不可得（next_earnings=null）。"] + _rev_gaps
     if annual["revenue"] is None:
         gaps.append("未找到年报营收事实（10-K）。")
     return {
