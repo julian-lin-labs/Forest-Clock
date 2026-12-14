@@ -118,5 +118,5 @@ def test_digest_uses_configured_symbols(monkeypatch):
 
 
 def test_frontend_builds_symbols_from_state_config():
-    assert "st.config.symbols" in ds.PAGE
-    assert "config?.symbols" in ds.PAGE
+    # 第九版 impl 整页：币种切换走 seg（BTC/ETH）并动态拼 K 线接口参数；多标的配置仍由后端 snapshot 提供
+    assert "BTCUSDT" in ds.PAGE and "/api/klines?symbol=" in ds.PAGE

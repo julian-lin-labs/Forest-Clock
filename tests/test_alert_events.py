@@ -36,6 +36,16 @@ class _Bn:
 def _engine(tmp_path, notify=None):
     e = Engine.__new__(Engine)
     e.db = DB(tmp_path / "history.db")
+    e.dir = str(tmp_path)
+    # 免打扰窗口避开当前时刻：避免 CI（UTC 凌晨）落在默认 20:05-07:55 静默窗导致用例时好时坏
+    import json as _json, time as _time
+    _lt = _time.localtime()
+    _start = (_lt.tm_hour * 60 + _lt.tm_min + 60) % 1440
+    _end = (_start + 60) % 1440
+    _hh = lambda m: f"{m // 60:02d}:{m % 60:02d}"
+    (tmp_path / "notify_settings.json").write_text(_json.dumps(
+        {"tg": True, "email": True, "hourly": True, "dnd_start": _hh(_start), "dnd_end": _hh(_end)}), encoding="utf-8")
+
     e.notify = notify or _Notify()
     e.pbuf = {}
     e.last_alert = {}
@@ -111,6 +121,9 @@ def test_whale_and_chain_events_with_channel_results(tmp_path):
         "label": "1号", "address": "0xabc", "prev_szi": 0.0, "szi": 2.0,
         "delta_usd": 1000.0, "entry_px": 50000.0})
     assert emails == []  # notify_email=False → 不直发邮件
+    assert _events(e) == []  # 普通事件进 10 分钟缓冲，落盘在冲刷时
+    e._flush_whale_batch("0xabc")
+    assert emails == []  # 冲刷后仍不发邮件（配置关）
     ev = _events(e)
     assert ev[-1]["type"] == "whale" and ev[-1]["direction"] == 1 and ev[-1]["symbol"] == "BTC"
     assert "telegram:queued" in ev[-1]["channels"] and "email:disabled_by_config" in ev[-1]["channels"]
@@ -133,6 +146,40 @@ def test_dnd_email_suppressed_recorded(tmp_path):
     ev = _events(e)
     assert ev[0]["direction"] == -1
     assert "email:suppressed_dnd" in ev[0]["channels"]
+
+
+def test_quiet_hours_suppresses_normal_alerts_only(tmp_path):
+    """免打扰：非重要关口/巨鲸合并夜间只落盘不推；重要事件与健康告警不受影响。"""
+    e = _engine(tmp_path)
+    e.dir = tmp_path
+    e._in_quiet_hours = lambda now=None: True
+    e.prev_price["BTCUSDT"] = 48_500.0
+    e._round_alert("BTCUSDT", 49_100.0)
+    ev = _events(e)
+    assert len(e.notify.sent) == 0 and "suppressed:quiet_hours" in ev[-1]["channels"]
+    e.prev_price["BTCUSDT"] = 50_100.0
+    e._round_alert("BTCUSDT", 49_100.0)  # 跨两档，夜间仍不推
+    assert len(e.notify.sent) == 0
+    # 白天恢复推送（换新档位，避开关口当日冷却）
+    e._in_quiet_hours = lambda now=None: False
+    e.prev_price["BTCUSDT"] = 51_500.0
+    e._round_alert("BTCUSDT", 52_100.0)
+    assert len(e.notify.sent) == 1
+
+
+def test_quiet_hours_whale_batch_written_but_not_pushed(tmp_path):
+    e = _engine(tmp_path)
+    e.dir = tmp_path
+    e._in_quiet_hours = lambda now=None: True
+    e._send_email = lambda text, subject="": True
+    e.watchlist = SimpleNamespace(get=lambda addr: SimpleNamespace(notify_tg=True, notify_email=True))
+    e._on_whale_event({"ts": int(time.time()), "kind": "新开仓", "coin": "BTC", "side": "多",
+                       "label": "1号", "address": "0xabc", "prev_szi": 0.0, "szi": 2.0,
+                       "delta_usd": 1000.0, "entry_px": 50000.0})
+    e._flush_whale_batch("0xabc")
+    assert len(e.notify.sent) == 0  # 夜间不推
+    ev = _events(e)
+    assert ev[-1]["type"] == "whale" and "suppressed:quiet_hours" in ev[-1]["channels"]  # 仍落盘
 
 
 def test_record_without_db_does_not_break_push():

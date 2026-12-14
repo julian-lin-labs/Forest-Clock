@@ -1,0 +1,108 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>森林时钟 · 原型第四版</title><style>
+:root{--brand:#195432;--ink:#111;--ink2:#8a8a8e;--line:rgba(0,0,0,.06);--up:#089981;--down:#f23645;--accent:#c98a2d}
+*{box-sizing:border-box}body{margin:0;background:#f2f2f7;color:var(--ink);font-family:-apple-system,"PingFang SC",sans-serif;padding-bottom:110px}
+header{display:flex;align-items:center;gap:10px;padding:14px 18px 4px}
+h1{font-size:32px;margin:0;font-weight:800}.sp{flex:1}
+.glass{background:rgba(255,255,255,.72);backdrop-filter:blur(18px) saturate(1.6);border:1px solid rgba(255,255,255,.8);
+ border-radius:22px;box-shadow:0 4px 24px rgba(0,0,0,.06);padding:16px;margin:12px 16px}
+.glass h2{font-size:13px;color:var(--ink2);margin:0 0 8px;font-weight:600}
+.big{font-size:34px;font-weight:800;font-variant-numeric:tabular-nums}
+.mid{font-size:17px;font-weight:700}.small{font-size:13px;color:var(--ink2)}
+.up{color:var(--up)}.down{color:var(--down)}
+.row{display:flex;align-items:center;gap:10px;padding:11px 0;border-bottom:1px solid var(--line)}
+.row:last-child{border-bottom:0}.grow{flex:1;min-width:0}
+.btn{border:0;border-radius:14px;padding:12px 16px;font-size:15px;font-weight:600;cursor:pointer;min-height:48px;background:#fff}
+.btn.main{background:var(--brand);color:#fff}.btn.warn{background:#fde8ea;color:var(--down)}
+.act{display:flex;gap:10px}.act .btn{flex:1}
+.badge{display:inline-block;padding:2px 8px;border-radius:999px;background:#e8f2ea;color:var(--brand);font-size:12px;font-weight:600}
+.tabbar{position:fixed;left:16px;right:84px;bottom:calc(12px + env(safe-area-inset-bottom));display:flex;
+ background:rgba(255,255,255,.78);backdrop-filter:blur(20px) saturate(1.8);border:1px solid rgba(255,255,255,.9);
+ border-radius:999px;box-shadow:0 6px 28px rgba(0,0,0,.12);padding:6px;z-index:30}
+.tabbar button{flex:1;border:0;background:transparent;border-radius:999px;padding:10px 0;font-size:12px;color:var(--ink2);min-height:48px;cursor:pointer}
+.tabbar button[aria-current=page]{background:rgba(25,84,50,.12);color:var(--brand);font-weight:700}
+#searchBtn{position:fixed;right:16px;bottom:calc(12px + env(safe-area-inset-bottom));width:60px;height:60px;border-radius:50%;
+ border:1px solid rgba(255,255,255,.9);background:rgba(255,255,255,.82);backdrop-filter:blur(20px);
+ box-shadow:0 6px 28px rgba(0,0,0,.14);font-size:22px;cursor:pointer;z-index:31}
+.mask{position:fixed;inset:0;background:rgba(0,0,0,.35);z-index:40}
+.panel{position:fixed;left:0;right:0;bottom:0;z-index:41;background:rgba(255,255,255,.94);backdrop-filter:blur(24px);
+ border-radius:26px 26px 0 0;padding:8px 20px calc(20px + env(safe-area-inset-bottom));max-height:84vh;overflow:auto}
+.grab{width:36px;height:5px;border-radius:3px;background:#d9dade;margin:6px auto 12px}
+input[type=search]{width:100%;border:0;background:rgba(0,0,0,.05);border-radius:14px;padding:14px;font-size:16px}
+.page{display:none}.page.on{display:block}
+.more{width:100%;border:0;background:none;padding:12px;color:var(--brand);font-size:14px;font-weight:600;cursor:pointer}
+</style></head><body>
+<header><h1 id="pageTitle">行情</h1><div class="sp"></div></header>
+
+<main class="page on" id="page-market">
+<section class="glass"><h2>比特币</h2><div class="big">47,496 <span class="small">美元</span></div>
+<p class="up" style="margin:4px 0 0">今天涨了 1.6%</p>
+<p style="margin:10px 0 0">未来 1 小时偏向看多，把握不大，先等一等。</p></section>
+<section class="glass"><h2>微软 MSFT</h2>
+<p style="margin:0">做软件和云服务的公司，Office 和 Azure 是主力。</p>
+<div class="row"><div class="grow">价格</div><b>439.91 美元</b></div>
+<div class="row"><div class="grow">一年卖了</div><b>3,318 亿美元</b></div>
+<div class="row"><div class="grow">一年净赚</div><b>1,338 亿美元</b></div>
+<div class="row"><div class="grow">贵不贵</div><b>约 25 年回本</b></div></section>
+</main>
+
+<main class="page" id="page-position">
+<section class="glass"><h2>我的虚拟持仓</h2>
+<div class="big">108,981 <span class="small">美元</span></div>
+<p class="down" style="margin:4px 0">亏了 1,019（约 0.9%）· 还能用 51,528</p>
+<div class="act"><button class="btn main">开仓</button><button class="btn">加仓</button><button class="btn warn">卖出</button></div></section>
+<section class="glass"><h2>当前持仓</h2>
+<div class="row"><div class="grow"><span class="mid">比特币</span> <span class="badge">现货</span>
+<div class="small">持有 1 个 · 买入 48,448 · 现价 47,546</div></div>
+<b class="down">-902</b></div>
+<div class="act" style="margin-top:10px"><button class="btn warn">卖出</button>
+<button class="btn">改杠杆</button><button class="btn">止损</button></div></section>
+<section class="glass"><h2>软件模拟仓累计</h2>
+<div class="row"><div class="grow">短线（信号转观望才卖）</div><b class="up">+17</b></div>
+<div class="row"><div class="grow">长线</div><b class="down">-40</b></div>
+<div class="row"><div class="grow">合计</div><b class="down">-23</b></div></section>
+</main>
+
+<main class="page" id="page-notify">
+<section class="glass"><h2>预警</h2>
+<div class="row"><div class="grow"><b>巨鲸3号开仓做空 SPCX</b><div class="small">今天 16:20</div></div>
+<button class="btn">知道了</button></div>
+<div class="row"><div class="grow"><b>巨鲸1号平仓</b><div class="small">今天 11:46</div></div>
+<button class="btn">知道了</button></div>
+<button class="more">查看更多 ›</button></section>
+<section class="glass"><h2>新闻</h2>
+<div class="row"><div class="grow"><b>欧洲央行在研究数字欧元</b>
+<div class="small">对币价没什么影响 · 今天 14:44</div></div></div>
+<div class="row"><div class="grow"><b>Ledger 确认比特币应用有漏洞</b>
+<div class="small">用 Ledger 的话留意修复 · 今天 13:40</div></div></div>
+<button class="more">查看更多 ›</button></section>
+</main>
+
+<nav class="tabbar" id="tabbar">
+<button aria-current="page" data-p="market" data-t="行情">行情</button>
+<button data-p="position" data-t="仓位">仓位</button>
+<button data-p="notify" data-t="通知">通知</button></nav>
+<button id="searchBtn" aria-label="搜索">⌕</button>
+<script>
+document.querySelectorAll('#tabbar button').forEach(b=>b.onclick=()=>{
+ document.querySelectorAll('#tabbar button').forEach(x=>x.removeAttribute('aria-current'));
+ b.setAttribute('aria-current','page');
+ document.getElementById('pageTitle').textContent=b.dataset.t;
+ document.querySelectorAll('.page').forEach(x=>x.classList.toggle('on',x.id==='page-'+b.dataset.p));});
+const INDEX=[["MSFT 微软","股票"],["MSFU 微软两倍做多","股票"],["NVDA 英伟达","股票"],
+["巨鲸1号","巨鲸"],["巨鲸3号","巨鲸"],["链上地址 噪音1","链上"],["通知设置","设置"],
+["静默设置","设置"],["比特币 BTC","币种"],["以太坊 ETH","币种"]];
+function sheet(title,html){closeSheet();const w=document.createElement('div');w.id='sheet';
+ w.innerHTML=`<div class="mask"></div><div class="panel"><div class="grab"></div><h3>${title}</h3>${html}</div>`;
+ document.body.appendChild(w);w.querySelector('.mask').onclick=closeSheet;return w;}
+function closeSheet(){const s=document.getElementById('sheet');if(s)s.remove()}
+document.getElementById('searchBtn').onclick=()=>{
+ const w=sheet('搜索','<input type="search" id="q" placeholder="搜巨鲸、股票、设置…" autocomplete="off"><div id="res"></div>');
+ const q=w.querySelector('#q'),res=w.querySelector('#res');q.focus();
+ const render=()=>{const v=q.value.trim().toLowerCase();
+  const hits=v?INDEX.filter(x=>x[0].toLowerCase().includes(v)):INDEX;
+  res.innerHTML=hits.map(x=>`<div class="row"><div class="grow"><b>${x[0]}</b></div><span class="small">${x[1]}</span></div>`).join('')
+   ||'<p class="small">没找到，换个词试试。</p>';};
+ q.oninput=render;render();};
+</script></body></html>

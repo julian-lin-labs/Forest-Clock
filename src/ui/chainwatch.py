@@ -162,11 +162,16 @@ class ChainWatch:
 
     def _tick(self) -> None:
         all_txs = []
+        _dis = getattr(self, "disabled", set())
         for label, addr in self.eth_addrs.items():
+            if addr in _dis:
+                continue
             for t in self._eth_txs(addr):
                 t["label"] = label
                 all_txs.append(t)
         for label, addr in self.btc_addrs.items():
+            if addr in _dis:
+                continue
             for t in self._btc_txs(addr):
                 t["label"] = label
                 all_txs.append(t)

@@ -59,5 +59,7 @@ find "${DATA_ROOT}" -maxdepth 1 -type f \( -name '*.txt' -o -name '*.json' \) \
 # 4) 打包（排除日志 dashboard.log*）
 echo "[backup] 打包…"
 tar -czf "${OUT_DIR}/backup-${TS}.tar.gz" -C "${STAGING}" .
+chmod 600 "${OUT_DIR}/backup-${TS}.tar.gz"  # 备份含持仓/账户状态，多用户机器防同机他用户读取（块6）
+echo "[backup] 注意：仓库外凭据不在备份内（~/.forest-clock/telegram.json|resend.env|scan.env 与 ~/.config/forest-clock/dashboard.env），换机恢复须单独布回，勿打进 tar。"
 echo "[backup] 完成：${OUT_DIR}/backup-${TS}.tar.gz"
 ls -lh "${OUT_DIR}/backup-${TS}.tar.gz"

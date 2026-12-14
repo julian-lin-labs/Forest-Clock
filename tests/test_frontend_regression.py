@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import pathlib
 import re
 import shutil
 import subprocess
@@ -85,56 +86,69 @@ def _extract_function(src: str, name: str) -> str:
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node 不可用")
-def test_render_whale_list_smoke(tmp_path):
-    """运行时冒烟：4 个地址（普通态 + 门槛编辑态）跑 renderWhaleList 不抛 ReferenceError。"""
-    src = next(s for s in re.findall(r"<script[^>]*>(.*?)</script>", ds.PAGE, re.S) if "function renderWhaleList" in s)
-    fn = "\n".join(_extract_function(src, n) for n in ("renderWhaleList", "renderTop", "renderCards", "renderAlerts", "renderRisk"))
-    harness = """
-const _boxes={};
-const $=s=>_boxes[s]||(_boxes[s]={children:[],textContent:'',className:'',style:{},classList:{toggle(){}},options:[],replaceChildren(...r){this.children=r}});
-const rowsBox=$('#whaleChips');
-const h=(t,a={},...c)=>({t,c});
-const fmt=(x,d=2)=>x==null?'—':Number(x).toFixed(d);
-const cls=v=>v>=0?'up':'dn';
-const sg=(v,d=2)=>(v>=0?'+':'')+fmt(v,d);
-const tm=()=>'t', sig=()=>true, warn=()=>{}, credChip=()=>({t:'span',c:[]}), dcol=()=>'up';
-const DIR={1:'看多',0:'观望',[-1]:'看空'}, HZN={short:'未来1小时',long:'未来15天'};
-const NAME={BTCUSDT:'BTC',ETHUSDT:'ETH'}, SHORT={BTCUSDT:'BTC',ETHUSDT:'ETH'}, KEYN={BTC_short:'BTC 短线',BTC_long:'BTC 长线',ETH_short:'ETH 短线',ETH_long:'ETH 长线'};
-const mc={sym:'BTCUSDT',load(){}};
-const postJSON=()=>Promise.resolve({});
-const _risk={stale:false,as_of:'x',note:'n',totals:{sim_notional:100,sim_upnl:1,manual_futures_margin:10,funding_est_8h_total:0.5},sim_positions:[{key:'BTC_short',side:1,notional:100,upnl:1,stop_distance_pct:2,funding_est_8h:0.1}],manual_positions:[],broker:{configured:false},sources:[{name:'s',detail:'d'}]};
-const api=p=>Promise.resolve(p.startsWith('/api/alerts')?{events:[{type:'fast_move',key:'BTCUSDT:1',ts:1700000000000,summary:'急涨',importance:'normal'}]}:p.startsWith('/api/risk')?_risk:p.startsWith('/api/health')?{phase:'运行中',last_cycle:1700000000,health:{cycle:{ok:true,status:'ok',err:''}}}:{addrs:[]});
-const watchWhaleCfg=()=>{}, watchWhaleRemove=()=>{}, renderWhaleAddr=()=>{};
-const S={whaleSel:null,whaleEdit:null,state:{whale:{addrs:[
- {address:'0x'+'1'*40,label:'巨鲸1号',move_threshold_usd:10000,notify_tg:true,notify_email:false,digest:true},
- {address:'0x'+'2'*40,label:'巨鲸2号',move_threshold_usd:20000,notify_tg:true,notify_email:true,digest:true},
- {address:'0x'+'3'*40,label:'巨鲸3号',move_threshold_usd:30000,notify_tg:false,notify_email:false,digest:false},
- {address:'0x'+'4'*40,label:'测试鲸',move_threshold_usd:50000,notify_tg:true,notify_email:true,digest:true}],
- pnl:{}}}};
-""" + fn + """
-S.whaleEdit='0x'+'2'*40; renderWhaleList();
-if(rowsBox.children.length!==4)throw new Error('rows='+rowsBox.children.length);
-console.log('renderWhaleList OK rows='+rowsBox.children.length);
-S.whaleEdit=null; rowsBox.children=[]; renderWhaleList();
-if(rowsBox.children.length!==4)throw new Error('rows2='+rowsBox.children.length);
-console.log('renderWhaleList2 OK rows='+rowsBox.children.length);
-S.sym='BTCUSDT';
-S.state.config={symbols:['BTCUSDT','ETHUSDT'],shorts:{BTCUSDT:'BTC',ETHUSDT:'ETH'},cycle:300,capital:10000,cost_rt:0.001,strict:true};
-S.state.status={phase:'运行中',last_cycle:1700000000,errors:{}};
-S.state.telegram={enabled:true,err:''};
-const _pred={p:.6,p_cal:.5041,dir:1,sig:.01,mu:.01,q10:-.02,q90:.03,price0:50000,t:1700000000000,m:1700003600000,ts:1700000000000,calib_n:239,calib_hit:.4979,calib_verdict:'unproven',cred:{level:'med'},live:{n:5,hit:.6,neff:4},oos:{n:100,hit:.55,lo:.45,hi:.65,neff:80,bss:.02},members:[{name:'A',p:.6,w:.5}]};
-S.state.preds={BTC_short:_pred,BTC_long:{..._pred,calib_n:408,calib_hit:.3407}};
-renderTop(); renderCards();
-if(!$('#pcards').children.length)throw new Error('pcards empty');
-console.log('renderTop+renderCards OK');
-(async()=>{await renderAlerts(true);await renderRisk();
- if(!$('#aalerts').children.length)throw new Error('aalerts empty');
- if(!$('#riskbody').children.length)throw new Error('riskbody empty');
- console.log('four views smoke OK');})().catch(e=>{console.error(e);process.exit(1)});
-"""
-    p = tmp_path / "whale_smoke.js"
-    p.write_text(harness, encoding="utf-8")
-    r = subprocess.run(["node", str(p)], capture_output=True, text=True)
+def test_impl_page_runtime_smoke(tmp_path):
+    """运行时冒烟：impl 整页脚本在 fake fetch/state 下跑通 load()。"""
+    src = next(s2 for s2 in re.findall(r"<script[^>]*>(.*?)</script>", ds.PAGE, re.S) if "function load" in s2)
+    harness = "\nconst _state={prices:{BTCUSDT:{price:47730.48,chg_pct:1.98},ETHUSDT:{price:1466.18,chg_pct:1.03}},\n preds:{BTC_short:{p:.6,dir:1,calib_hit:.5,calib_n:239,calib_verdict:'unproven'},BTC_long:{p:.5,dir:0,calib_hit:.34,calib_n:408,calib_verdict:'unproven'},ETH_short:{p:.5,dir:0},ETH_long:{p:.5,dir:0}},\n whale:{addrs:[{address:'0x'+'1'*40,label:'巨鲸1号',enabled:true}],snaps:{['0x'+'1'*40]:{ok:true,account_value:1000000,positions:[{coin:'BTC',side:'多',notional:100,upnl:5000,szi:1}]}}},\n myacct:{wallet:{equity:109184.08,pnl:-815.92,pnl_pct:-0.74},futures:{cash:90000,equity:109184,principal:110000,positions:[]},spot:{cash:100,equity:100,principal:100,positions:[]}},\n positions:[{hz:'short',side:1,realized:0,upnl:-3000,sym:'BTCUSDT',qty:.1277,entry:47656}],\n news:{items:[{title:'测试新闻标题',link:'https://x',ts:1700000000,impact:40,src:['CoinDesk'],n:1,tags:['BTC']}],stock_items:[],sources:{}},\n stocks:{q:{NVDA:{price:200,chg_pct:2.5}}},config:{symbols:['BTCUSDT','ETHUSDT']},health:{own_health:{degraded:[]}}};\nconst _els={};\nconst _mk=id=>({id,textContent:'',className:'',style:{},children:[],innerHTML:'',classList:{add(){},remove(){},toggle(){}},appendChild(c){this.children.push(c);return c},append(...c){this.children.push(...c)},remove(){},replaceChildren(...c){this.children=c},querySelector:()=>_mk('q'),querySelectorAll:()=>[],closest:()=>_mk('card'),setAttribute(){},getContext:()=>({setTransform(){},beginPath(){},moveTo(){},lineTo(){},stroke(){},fill(){},fillRect(){},setLineDash(){},closePath(){},arc(){},fillText(){},measureText:()=>({width:10})}),clientWidth:320});\nglobal.document={getElementById:id=>_els[id]||(_els[id]=_mk(id)),querySelectorAll:()=>[],querySelector:()=>_mk('x'),createElement:t=>_mk(t),body:_mk('body'),hidden:false};\nglobal.window={devicePixelRatio:1};global.localStorage={getItem:()=>null,setItem(){}};\nglobal.fetch=async p=>({json:async()=>p.includes('/api/state')?_state:p.includes('calibration')?{last100:{n:100,hit:67}}:p.includes('trades')?{trades:[]}:p.includes('klines')?{bars:[]}:{}});\nglobal.setInterval=()=>0;global.clearInterval=()=>{};\n" + src + "\nsetTimeout(()=>{\n if(!_els['pred']||_els['pred'].textContent.indexOf('偏向看多')<0)throw new Error('pred='+(_els['pred']&&_els['pred'].textContent));\n if(!_els['btc']||_els['btc'].textContent.indexOf('47,730')<0)throw new Error('btc='+(_els['btc']&&_els['btc'].textContent));\n if(!_els['equity']||_els['equity'].textContent.indexOf('109,184')<0)throw new Error('equity='+(_els['equity']&&_els['equity'].textContent));\n console.log('impl page runtime smoke OK');\n},80);\n"
+    pf = tmp_path / "impl_smoke.js"
+    pf.write_text(harness, encoding="utf-8")
+    r = subprocess.run(["node", str(pf)], capture_output=True, text=True, timeout=30)
     assert r.returncode == 0, r.stderr
-    assert "OK rows=4" in r.stdout
-    assert "four views smoke OK" in r.stdout
+    assert "impl page runtime smoke OK" in r.stdout
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node 不可用")
+def test_impl_stock_view_click_smoke(tmp_path):
+    """实机 bug 回归：点行情页「股票」应在本页切股票视图，不得跳新闻页。"""
+    src = next(s2 for s2 in re.findall(r"<script[^>]*>(.*?)</script>", ds.PAGE, re.S) if "function load" in s2)
+    harness = """
+const _state={prices:{BTCUSDT:{price:47730.48,chg_pct:1.98},ETHUSDT:{price:1466.18,chg_pct:1.03}},
+ preds:{BTC_short:{p:.6,dir:1,calib_hit:.5,calib_n:239,calib_verdict:'unproven'},BTC_long:{p:.5,dir:0,calib_hit:.34,calib_n:408,calib_verdict:'unproven'},ETH_short:{p:.5,dir:0},ETH_long:{p:.5,dir:0}},
+ whale:{addrs:[],snaps:{}},myacct:{wallet:{equity:1000,pnl:0,pnl_pct:0},futures:{cash:1,equity:1,principal:1,positions:[]},spot:{cash:1,equity:1,principal:1,positions:[]}},
+ positions:[],news:{items:[],stock_items:[],sources:{}},
+ stocks:{list:['NVDA','META'],q:{NVDA:{price:187.5,chg_pct:2.6,name:'NVIDIA'},META:{price:600,chg_pct:-1.2,name:'Meta'}}},
+ config:{symbols:['BTCUSDT','ETHUSDT']},health:{own_health:{degraded:[]}}};
+const _els={};const _qs={};let _newsClicked=false;
+const _mk=id=>({id,textContent:'',className:'',style:{},children:[],innerHTML:'',value:'',dataset:{},classList:{add(){},remove(){},toggle(){}},appendChild(c){this.children.push(c);return c},append(...c){this.children.push(...c)},remove(){},replaceChildren(...c){this.children=c},addEventListener(){},focus(){},click(){_newsClicked=true},querySelector:s=>_mk(s),querySelectorAll:()=>[],closest:()=>_mk('card'),setAttribute(){},getContext:()=>({setTransform(){},beginPath(){},moveTo(){},lineTo(){},stroke(){},fill(){},fillRect(){},setLineDash(){},closePath(){},arc(){},fillText(){},measureText:()=>({width:10})}),clientWidth:320});
+global.document={getElementById:id=>_els[id]||(_els[id]=(id==='stkFund'?(_els['stkFund']||_qs['#stkFund']||(_qs['#stkFund']=_mk('stkFund'))):_mk(id))),querySelectorAll:()=>[],querySelector:sel=>_qs[sel]||(_qs[sel]=_mk(sel)),createElement:t=>_mk(t),body:_mk('body'),hidden:false};
+global.window={devicePixelRatio:1};global.localStorage={getItem:()=>null,setItem(){}};
+global.fetch=async p=>({json:async()=>{
+ if(p.includes('/api/state'))return _state;
+ if(p.includes('sklines'))return {bars:[[0,100,101,99,100.5],[1,100.5,102,100,101.5]]};
+ if(p.includes('fundamentals'))return {ok:true,symbol:'NVDA',company:'NVIDIA CORP',annual:{revenue:{value:215938000000},net_income:{value:120067000000}},pe_est_annual_eps:25,gaps:[]};
+ if(p.includes('calibration'))return {last100:{n:100,hit:67}};
+ if(p.includes('trades'))return {trades:[]};
+ if(p.includes('klines'))return {bars:[]};
+ if(p.includes('sklines'))return {bars:[[0,100,101,99,100.5],[1,100.5,102,100,101.5]]};
+ if(p.includes('fundamentals'))return {ok:true,symbol:'NVDA',company:'NVIDIA CORP',annual:{revenue:{value:215938000000},net_income:{value:120067000000}},pe_est_annual_eps:25,gaps:[]};
+ return {}}});
+global.setInterval=()=>0;global.clearInterval=()=>{};
+""" + src + """
+setTimeout(()=>{
+ const segEl=_qs['#p-market .row .seg'];
+ if(!segEl||!segEl.children||segEl.children.length<3)throw new Error('priceSeg buttons missing');
+ setTimeout(()=>{try{loadStockFund()}catch(e){}},70);  // 基本面是异步手动加载，桩需单独触发
+ segEl.children[2].onclick();
+ if(_newsClicked)throw new Error('股票点击跳了新闻页（bug 未修）');
+ const sv=_els['stockView'];
+ if(!sv||sv.style.display!=='block')throw new Error('stockView 未在本页显示: '+(sv&&sv.style.display));
+ setTimeout(()=>{
+  if(!_els['stkName']||_els['stkName'].textContent.indexOf('NVDA')<0)throw new Error('stkName='+(_els['stkName']&&_els['stkName'].textContent));
+  if(!_els['stkFund']||_els['stkFund'].children.length<1)throw new Error('fundamentals 未渲染');
+  console.log('stock view click smoke OK');
+ },60);
+},80);
+"""
+    pf = tmp_path / "stock_smoke.js"
+    pf.write_text(harness, encoding="utf-8")
+    r = subprocess.run(["node", str(pf)], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    assert "stock view click smoke OK" in r.stdout
+
+
+def test_stock_selector_vertical_and_clean_titles():
+    page = ds.PAGE
+    assert "flex-direction:column" in page and 'id="stkChips"' in page  # 竖向列表（只上下滑）
+    assert "stkChips" in page and "overflow-y:auto" in page  # 列表内部竖滚，不横滚
+    src = (pathlib.Path(ds.__file__).parent / "fundamentals.py").read_text(encoding="utf-8")
+    assert "next_earnings=null" not in src  # 后端 gaps 源头已清理（不输出英文标识符残留）

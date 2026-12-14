@@ -50,6 +50,11 @@ con.close()
 PY
 )"
 echo "[restore] schema_version = ${ACTUAL_VERSION} (expected <= ${EXPECTED_VERSION}, 旧库启动时自动升级)"
+case "${ACTUAL_VERSION}" in
+  ''|*[!0-9]*)
+    echo "[restore] 错误：读不到有效的 schema_version（实际='${ACTUAL_VERSION}'），原数据未被触碰。" >&2
+    exit 1 ;;
+esac
 if [ "${ACTUAL_VERSION}" -gt "${EXPECTED_VERSION}" ] 2>/dev/null; then
   echo "[restore] 错误：schema_version 高于当前代码支持（恢复到更新的备份但代码是旧版本），原数据未被触碰。" >&2
   exit 1
@@ -67,4 +72,5 @@ mkdir -p "$(dirname "${DATA_ROOT}")"
 mv "${STAGING}" "${DATA_ROOT}"
 trap - EXIT   # staging 已挪进位，取消清理
 echo "[restore] 已恢复到：${DATA_ROOT}"
+echo "[restore] 提醒：仓库外凭据不在备份内，换机恢复须把 ~/.forest-clock/ 与 ~/.config/forest-clock/dashboard.env 单独布回（权限 600），否则服务能起但推送哑火。"
 echo "[restore] 完成。请启动服务后访问 /api/health 与 /api/data_quality 确认恢复完整。"

@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="390" height="800" font-family="-apple-system,sans-serif">
+<defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+<stop offset="0" stop-color="#eef3ee"/><stop offset="1" stop-color="#f7f7f5"/></linearGradient></defs>
+<rect width="390" height="800" fill="url(#bg)"/>
+<circle cx="52" cy="58" r="17" fill="#ffffff" opacity="0.85"/>
+<text x="44" y="64" font-size="15" fill="#131722">☰</text>
+<text x="82" y="68" font-size="30" font-weight="700" fill="#131722">行情</text>
+<circle cx="340" cy="58" r="17" fill="#ffffff" opacity="0.85"/>
+<text x="330" y="64" font-size="15" fill="#131722">···</text>
+<rect x="14" y="92" width="362" height="104" rx="26" fill="#ffffff" opacity="0.92"/>
+<text x="36" y="124" font-size="13" fill="#8a8f98">比特币　以太坊　股票</text>
+<text x="36" y="168" font-size="38" font-weight="700" fill="#131722">47,712</text>
+<text x="208" y="168" font-size="15" fill="#195432">▲ +1.8%</text>
+<path d="M286,168 C306,150 326,158 354,140" fill="none" stroke="#195432" stroke-width="2.5" stroke-linecap="round"/>
+<rect x="14" y="208" width="222" height="168" rx="26" fill="#195432"/>
+<text x="34" y="244" font-size="13" letter-spacing="2" fill="#d1e4d4">预测</text>
+<rect x="140" y="226" width="76" height="26" rx="13" fill="#ffffff" opacity="0.18"/>
+<text x="152" y="244" font-size="11" fill="#ffffff">短线 长线</text>
+<circle cx="112" cy="362" r="3" fill="#ffffff"/><circle cx="124" cy="362" r="3" fill="#ffffff" opacity="0.4"/>
+<text x="34" y="286" font-size="21" font-weight="700" fill="#ffffff">1小时偏多</text>
+<text x="34" y="314" font-size="13" fill="#d1e4d4">把握不大，先等一等</text>
+<text x="34" y="352" font-size="13" fill="#ffffff">15天看不准</text>
+<rect x="248" y="208" width="128" height="80" rx="26" fill="#ffffff" opacity="0.92"/>
+<text x="268" y="240" font-size="12" fill="#8a8f98">记分牌</text>
+<text x="268" y="270" font-size="20" font-weight="700" fill="#131722">59/100</text>
+<rect x="248" y="296" width="128" height="80" rx="26" fill="#ffffff" opacity="0.92"/>
+<text x="268" y="328" font-size="12" fill="#8a8f98">风险</text>
+<circle cx="276" cy="352" r="7" fill="#195432"/><circle cx="298" cy="352" r="7" fill="#d1e4d4"/><circle cx="320" cy="352" r="7" fill="#f0d9da"/>
+<rect x="14" y="388" width="362" height="150" rx="26" fill="#ffffff" opacity="0.92"/>
+<text x="36" y="424" font-size="13" letter-spacing="2" fill="#8a8f98">巨鲸</text>
+<text x="150" y="424" font-size="12" fill="#195432">巨鲸3号刚开仓 SOL</text>
+<text x="36" y="462" font-size="15" fill="#131722">巨鲸1号　做空比特币</text>
+<text x="286" y="462" font-size="15" font-weight="600" fill="#195432">+2,522万</text>
+<text x="36" y="496" font-size="15" fill="#131722">巨鲸3号　25条仓位</text>
+<text x="300" y="496" font-size="15" font-weight="600" fill="#f23645">−361万</text>
+<text x="36" y="524" font-size="12" fill="#8a8f98">点开看仓位明细、历史盈亏 ›</text>
+<rect x="14" y="550" width="176" height="120" rx="26" fill="#ffffff" opacity="0.92"/>
+<text x="34" y="584" font-size="12" fill="#8a8f98">以太坊</text>
+<text x="34" y="618" font-size="24" font-weight="700" fill="#131722">1,463</text>
+<text x="34" y="644" font-size="13" fill="#195432">▲ +1.2%</text>
+<rect x="200" y="550" width="176" height="120" rx="26" fill="#ffffff" opacity="0.92"/>
+<text x="220" y="584" font-size="12" fill="#8a8f98">关注股</text>
+<text x="220" y="618" font-size="24" font-weight="700" fill="#131722">META</text>
+<text x="220" y="644" font-size="13" fill="#195432">▲ +5.9%</text>
+<rect x="44" y="706" width="238" height="58" rx="29" fill="#ffffff" opacity="0.9"/>
+<rect x="58" y="714" width="62" height="42" rx="21" fill="#d1e4d4"/>
+<text x="73" y="732" font-size="13" font-weight="700" fill="#195432">行情</text>
+<text x="146" y="732" font-size="13" fill="#8a8f98">仓位</text>
+<text x="216" y="732" font-size="13" fill="#8a8f98">新闻</text>
+<circle cx="326" cy="735" r="29" fill="#ffffff" opacity="0.9"/>
+<circle cx="322" cy="731" r="8" fill="none" stroke="#131722" stroke-width="2"/>
+<line x1="328" y1="737" x2="334" y2="743" stroke="#131722" stroke-width="2" stroke-linecap="round"/>
+</svg>

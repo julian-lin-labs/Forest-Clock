@@ -3,7 +3,7 @@
    用法: 替换 DESIGN_TOKENS 注入的 :root, 页面只引用变量 */
 :root{
   --brand:#195432; --brand-soft:#d1e4d4; --paper:#f7f7f5;
-  --accent:#c98a2d;            /* 辅助色: 暖琥珀, 只用于选中/关键数字/徽标 */
+  --accent:#195432;            /* 辅助色: 暖琥珀, 只用于选中/关键数字/徽标 */
   --ink:#131722; --ink-2:#6a6d78; --line:#e6e7ea; --card:#ffffff;
   --up:#089981; --down:#f23645; /* TV 同款涨跌色, 克制使用 */
   --r-card:16px; --r-pill:999px;

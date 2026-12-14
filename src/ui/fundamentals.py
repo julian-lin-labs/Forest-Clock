@@ -151,7 +151,7 @@ def parse_snapshot(symbol: str, facts: dict, price: float | None = None) -> dict
     eps = (annual.get("eps_diluted") or {}).get("value")
     if price and eps and eps > 0:
         pe = price / eps
-    gaps = ["SEC 无前瞻财报日历：下次财报日不可得（next_earnings=null）。"] + _rev_gaps
+    gaps = ["SEC 无前瞻财报日历：下次财报日期未公布。"] + _rev_gaps
     if annual["revenue"] is None:
         gaps.append("未找到年报营收事实（10-K）。")
     return {

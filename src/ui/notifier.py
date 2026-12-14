@@ -43,8 +43,27 @@ def tg_call(token: str, method: str, data: dict, timeout: int = 20) -> dict:
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.loads(r.read(1_000_000))
 
+NOTIFY_CFG_DEFAULTS = {"tg": True, "email": True, "hourly": True, "dnd_start": "20:05", "dnd_end": "07:55"}
+
+
+def load_notify_cfg(path) -> dict:
+    """读取通知设置文件（data/dashboard/notify_settings.json），缺失/损坏回退默认全开。"""
+    cfg = dict(NOTIFY_CFG_DEFAULTS)
+    try:
+        raw = json.loads(Path(path).read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            for k in cfg:
+                if k in raw:
+                    cfg[k] = raw[k]
+    except (OSError, ValueError):
+        pass
+    return cfg
+
+
 class Notifier:
     def __init__(self) -> None:
+        self.settings_path = None
+        self._cfg_cache = (0.0, dict(NOTIFY_CFG_DEFAULTS))
         self.token, self.chat = self._load()
         self.q: queue.Queue = queue.Queue(maxsize=200)
         self.wq: queue.Queue = queue.Queue(maxsize=200)   # 微信发送队列
@@ -106,16 +125,36 @@ class Notifier:
     def enabled(self) -> bool:
         return bool(self.token and self.chat)
 
-    @staticmethod
-    def _in_quiet_hours(now: datetime | None = None) -> bool:
+    def _cfg(self) -> dict:
+        path = getattr(self, "settings_path", None)
+        if not path:
+            return NOTIFY_CFG_DEFAULTS
+        now = time.time()
+        cache = getattr(self, "_cfg_cache", (0.0, dict(NOTIFY_CFG_DEFAULTS)))
+        if now - cache[0] > 5:
+            cache = (now, load_notify_cfg(path))
+            self._cfg_cache = cache
+        return cache[1]
+
+    def _in_quiet_hours(self, now: datetime | None = None) -> bool:
         """当前是否处于免打扰（DND）时段 [DND_START, DND_END)（分钟精度，可跨零点）。
 
         默认 [20:05, 07:55)。此期间所有邮件静默；整点摘要也完全停发。
+        兼容类级调用 Notifier._in_quiet_hours(dt)（历史测试写法）。
         """
+        if not isinstance(self, Notifier):
+            now, self = self, None  # type: ignore[assignment]
         now = now or datetime.now()
         m = now.hour * 60 + now.minute
-        start = DND_START_H * 60 + DND_START_M
-        end = DND_END_H * 60 + DND_END_M
+        cfg = self._cfg() if self is not None else NOTIFY_CFG_DEFAULTS
+        def _to_min(v, hh, mm):
+            try:
+                h, mi = str(v).split(":")
+                return int(h) * 60 + int(mi)
+            except (ValueError, TypeError):
+                return hh * 60 + mm
+        start = _to_min(cfg.get("dnd_start"), DND_START_H, DND_START_M)
+        end = _to_min(cfg.get("dnd_end"), DND_END_H, DND_END_M)
         if start == end:
             return False
         if start < end:
@@ -123,8 +162,8 @@ class Notifier:
         return m >= start or m < end   # 跨零点，如 20:05..07:55
 
     def _email_allowed_now(self, email_priority: bool = False) -> bool:
-        """免打扰时段所有邮件全静默（不再有白名单）；其余时段放行。"""
-        return not self._in_quiet_hours()
+        """免打扰时段所有邮件全静默（不再有白名单）；其余时段放行。邮件开关关闭时一律不发。"""
+        return bool(self._cfg().get("email", True)) and not self._in_quiet_hours()
 
     def send(self, text: str, email_priority: bool = False, email: bool = True) -> None:
         """推送一条消息。
@@ -133,7 +172,7 @@ class Notifier:
         - 邮件：email=False 时完全不发（整数关口用）；否则 DND 时段全静默、其余时段发。
           （email_priority 保留参数位，当前 DND 无白名单。）
         """
-        if self.enabled:
+        if self.enabled and self._cfg().get("tg", True):
             try:
                 self.q.put_nowait(text[:3500])
             except queue.Full:
@@ -155,6 +194,11 @@ class Notifier:
         凭据读 ~/.forest-clock/resend.env（RESEND_API_KEY/FROM/TO），绝不进仓库。
         """
         import urllib.request as _ur
+        if os.environ.get("TB_TEST_MODE") == "1":
+            # 测试/隔离模式：邮件不真发 Resend，只入队记录为抑制，保邮件额度
+            self.em_last_err = "suppressed_test"
+            time.sleep(1.1)
+            return
         while not self._stop.is_set():
             try:
                 text = self.eq.get(timeout=0.5)

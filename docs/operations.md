@@ -211,3 +211,10 @@ curl -s http://127.0.0.1:8765/api/data_quality | python3 -m json.tool
 ```
 
 实演恢复（阶段 2 总验收前会再跑一次完整流程）：备份 → 删除/损坏库 → 恢复 → 启动 → 校验 `schema_version` 与 `/api/data_quality` 行数一致。
+
+#### 多用户 / 换机注意事项（2026-12-14 块6 检查落地）
+
+- **脚本本身无硬编码用户**：`backup.sh` / `restore.sh` 均以脚本位置推 `REPO_ROOT`，systemd 单元用 `%h`，任意 OS 用户在自己家目录 clone 后可直接跑；无 `/home/<user>` 写死路径。
+- **一份 `data/` 只许一个用户跑**：两个 OS 用户共用同一仓库目录会互踩 SQLite/状态文件（同组用户可写）。多用户 = 每人独立 clone 与 `data/`，不要共享目录；备份 tar 含持仓与账户状态，脚本已 `chmod 600`，多用户机器上按用户私密文件保管。
+- **凭据故意不在备份内**：`~/.forest-clock/telegram.json`、`resend.env`、`scan.env` 与 `~/.config/forest-clock/dashboard.env`（EnvironmentFile）均在仓库外（600），备份脚本不打包它们（防密钥随 tar 扩散）。换机恢复流程：restore 数据 → 单独把上述文件布回（600）→ 启动 → 看 `/api/health` 与一次整点推送确认通道恢复；缺凭据时服务能启动但电报/邮件哑火，先查这四个文件在不在、权限对不对。
+- **restore 版本守卫**：读不到有效 `user_version`（空/非数字）直接拒绝恢复、原 `data/` 不动；`> SCHEMA_VERSION` 同样拒绝（旧代码不跑新结构）。

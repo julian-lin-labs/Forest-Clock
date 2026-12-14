@@ -70,6 +70,8 @@ def format_hourly(d):
     if d.get("whales"):
         lines += ["", "【巨鲸在做什么】"]
         for w in d["whales"]:
+            if w.get("unavailable"):
+                lines.append(f"{w['name']} 持仓数据获取中"); continue
             if not w.get("positions"):
                 lines.append(f"{w['name']} 没有持仓")
                 continue
@@ -108,10 +110,199 @@ def format_whale_change(e):
         est = "（预估）" if e.get("estimated") else ""
         lines.append(f"{tag}：约{'赚' if pnl>=0 else '亏'} {_usd(abs(pnl))}{est}")
     if e.get("now"):
-        lines.append(f"它现在：{e['now']}")
+        lines.append(f"当前持仓：{e['now']}")
     return "\n".join(lines)
 
 def format_alert(kind, title, rows):
     icons = {"sharp": "⚠️", "news": "📰", "chain": "🔗",
              "level": "🎯", "drawdown": "⚠️", "system": "🔧"}
     return "\n".join([f"{icons.get(kind,'ℹ️')} {title}"] + rows)
+
+def format_whale_batch(label, changes, window_min=10):
+    """同一巨鲸窗口内多笔操作合并成一条。changes: [{verb,coin,side,qty,usd,price,e}]。
+    单笔时用 changes[0]["e"]（完整单笔事件 dict）走 format_whale_change。"""
+    if len(changes) == 1:
+        _e = changes[0].get("e")
+        if _e is not None:
+            return format_whale_change(_e)
+        c = changes[0]
+        return format_whale_change({"whale": label,
+            "kind": {"开仓": "open", "加仓": "add", "减仓": "reduce", "平仓": "close", "反转": "reverse"}.get(c.get("verb") or "", "open"),
+            "coin": c.get("coin", ""), "side": "long" if c.get("side") == "做多" else "short",
+            "qty": c.get("qty") or 0, "notional": c.get("usd"), "entry_px": c.get("price")})
+    lines = [f"🐋 {label} · {window_min}分钟内 {len(changes)} 笔操作", ""]
+    total = 0
+    for c in changes:
+        usd = c.get("usd") or 0
+        total += usd
+        lines.append(f"{c.get('verb', '变动')} {_coin_name(c.get('coin', ''))}{c.get('side', '')}，约 {_usd(usd)}")
+    lines += ["", f"合计约 {_usd(total)}"]
+    return "\n".join(lines)
+
+_WEEK_CN = ["一", "二", "三", "四", "五", "六", "日"]
+_ET = "America/New_York"
+_BJ = "Asia/Shanghai"
+# 真空窗口（北京时间，2026-12-14 julian 定版口径，取代旧「ETF 买盘真空期」美股时段口径）：
+# 周末全天 + 工作日 05:00-08:30 / 12:00-16:00 / 20:00-22:25。窗口按北京时间墙钟定义，全年固定不随 DST 漂移。
+_VACUUM_BJ_WINDOWS = [(5 * 60, 8 * 60 + 30), (12 * 60, 16 * 60), (20 * 60, 22 * 60 + 25)]
+
+
+def _et_now(now_ts=None):
+    """当前美东时间（zoneinfo 自动处理 EST/EDT）。"""
+    import datetime as _dt
+    from zoneinfo import ZoneInfo
+    if now_ts is None:
+        return _dt.datetime.now(ZoneInfo(_ET))
+    return _dt.datetime.fromtimestamp(now_ts, ZoneInfo(_ET))
+
+
+def _fmt_gap(minutes):
+    """时长人话：45 分钟 / 3 小时 20 分钟 / 2 天 5 小时。"""
+    minutes = max(int(minutes), 0)
+    if minutes < 60:
+        return f"{minutes} 分钟"
+    gh, gm = divmod(minutes, 60)
+    if gh < 24:
+        return f"{gh} 小时 {gm} 分钟" if gm else f"{gh} 小时"
+    return f"{gh // 24} 天 {gh % 24} 小时" if gh % 24 else f"{gh // 24} 天"
+
+
+def _vacuum_intervals(bj):
+    """生成 bj 前后数日的真空窗口区间 [(起, 止)]（北京时间），首尾相接的区间合并（如周六+周日→周末）。"""
+    import datetime as _dt
+    from zoneinfo import ZoneInfo
+    tz = ZoneInfo(_BJ)
+    raw = []
+    today = bj.date()
+    for off in range(-1, 9):
+        day = today + _dt.timedelta(days=off)
+        base = _dt.datetime(day.year, day.month, day.day, tzinfo=tz)
+        if day.weekday() >= 5:  # 周六/周日全天
+            raw.append((base, base + _dt.timedelta(days=1)))
+        else:
+            for s_min, e_min in _VACUUM_BJ_WINDOWS:
+                raw.append((base + _dt.timedelta(minutes=s_min),
+                            base + _dt.timedelta(minutes=e_min)))
+    raw.sort()
+    merged = []
+    for s, e in raw:
+        if merged and s <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], e))
+        else:
+            merged.append((s, e))
+    return merged
+
+
+def _vacuum_rng(s, e):
+    """窗口区间的人话标签：同日→08:30-12:00；整周末→周末；跨日→月日时分范围。"""
+    import datetime as _dt
+    if e - s == _dt.timedelta(days=2) and s.weekday() == 5:
+        return "周末"
+    one = _dt.timedelta(days=1)
+    if s.date() == e.date() or (e - s <= one and e.hour == 0 and e.minute == 0
+                                 and s.date() == e.date() - one):
+        return f"{s.strftime('%H:%M')}-{e.strftime('%H:%M')}"
+    return f"{s.strftime('%m月%d日 %H:%M')}至{e.strftime('%m月%d日 %H:%M')}"
+
+
+def market_clock(now_ts=None):
+    """返回 标题时间行 + 时间窗口说明行（list[str]）。
+    口径（2026-12-14）：真空窗口 = 北京时间周末全天 + 工作日 05:00-08:30 / 12:00-16:00 / 20:00-22:25；
+    窗口中报距结束多久 + 距下个窗口多久，窗口外报距下个真空窗口多久。"""
+    from zoneinfo import ZoneInfo
+    et = _et_now(now_ts)
+    bj = et.astimezone(ZoneInfo(_BJ))
+    weekday = "周" + _WEEK_CN[et.weekday()]
+    intervals = _vacuum_intervals(bj)
+    cur = next(((s, e) for s, e in intervals if s <= bj < e), None)
+    nxt = next(((s, e) for s, e in intervals if s > bj), None)
+    if cur is not None:
+        line2 = f"真空窗口中（{_vacuum_rng(cur[0], cur[1])}），距窗口结束 {_fmt_gap((cur[1] - bj).total_seconds() // 60)}"
+        if nxt is not None:
+            line2 += f"；下个真空窗口（{_vacuum_rng(nxt[0], nxt[1])}）距开始 {_fmt_gap((nxt[0] - bj).total_seconds() // 60)}"
+    elif nxt is not None:
+        line2 = f"距下个真空窗口（{_vacuum_rng(nxt[0], nxt[1])}）{_fmt_gap((nxt[0] - bj).total_seconds() // 60)}"
+    else:
+        line2 = "真空窗口：无下个窗口"
+    line1 = f"北京时间 {bj.month}月{bj.day}日 {bj.strftime('%H:%M')} 周{_WEEK_CN[bj.weekday()]} / 美东 {et.month}月{et.day}日 {et.strftime('%H:%M')} {weekday}"
+    return [line1, line2]
+
+
+def format_hourly_v4(d):
+    """整点汇报第四版（julian 定版 2026-12-12）。
+    d: date, btc, eth, analysis(可空), notices[], outlook_1h, outlook_15d,
+       advice, whales[{label,positions,floating,prev_floating,action}], stocks_up, stocks_down,
+       market_clock(可空: [标题行, 时间窗口行])"""
+    L = [f"🌲 森林时钟 · {d['date']}"]
+    _mc = d.get("market_clock")
+    if _mc:
+        if isinstance(_mc, str):
+            _mc = [_mc]
+        L += ["", "【时间窗口】"] + list(_mc)
+    if d.get("opener"):
+        L.append(d["opener"])
+    L += ["", "【价格】",
+         f"比特币 {d['btc']:,.0f} 美元", f"以太坊 {d['eth']:,.0f} 美元"]
+    if d.get("analysis"):
+        L.append(f"分析：{d['analysis']}")
+    if d.get("notices"):
+        L += ["", "【近期通知】", " ".join(d["notices"])]
+    L += ["", "【接下来怎么看】", f"1 小时：{d['outlook_1h']}",
+          f"15 天：{d['outlook_15d']}", f"建议：{d['advice']}", "", "【巨鲸在做什么】"]
+    for w in d.get("whales", []):
+        if w.get("unavailable"):
+            L.append(f"{w['label']} 持仓数据获取中"); continue
+        if not w.get("positions"):
+            L.append(f"{w['label']} 没有持仓"); continue
+        f = w["floating"]; word = "浮盈" if f >= 0 else "浮亏"
+        line = f"{w['label']} {w['positions']} · {word} {abs(f)/10000:.0f} 万美元"
+        if w.get("prev_floating") is not None:
+            diff = f - w["prev_floating"]
+            if f >= 0:
+                change = f"浮盈{'增加' if diff>=0 else '减少'} {abs(diff)/10000:.0f} 万"
+            else:
+                change = f"浮亏{'缩小' if diff>=0 else '扩大'} {abs(diff)/10000:.0f} 万"
+            line += f"（上个小时 {abs(w['prev_floating'])/10000:.0f} 万，{change}）"
+        L.append(line)
+        # 优先 BTC 然后 ETH：方向+均价+浮盈亏；其他项目只报仓数
+        _rank = {"BTC": 0, "ETH": 1}
+        def _val(p):
+            return p.get("value") if p.get("value") is not None else (p.get("notional") or 0)
+        def _entry(p):
+            return p.get("entry") or p.get("entry_px") or p.get("open_avg_px")
+        def _upnl(p):
+            if p.get("upnl") is not None:
+                return p.get("upnl")
+            try:
+                return float(p.get("szi") or 0) * ((p.get("entry_px") or 0) - (p.get("mark_px") or 0)) * -1
+            except Exception:
+                return 0
+        _ps = sorted(w.get("pos_items") or [], key=lambda p: (_rank.get(p.get("coin"), 2), -abs(_val(p))))
+        for p in _ps[:2]:
+            if p.get("coin") not in _rank:
+                continue
+            _d = p.get("side") or ""
+            _e = _entry(p)
+            _mid = f"{_d}，均价 {_e:,.0f} 美元" if _e else _d
+            _u = _upnl(p)
+            L.append(f"  {_coin_name(p.get('coin'))} {_mid}，{'浮盈' if _u >= 0 else '浮亏'} {abs(_u)/10000:.0f} 万")
+        _rest = [p for p in (w.get("pos_items") or []) if p.get("coin") not in _rank]
+        if _rest:
+            L.append(f"  其他 {len(_rest)} 个币种持仓（合计约 {sum(abs(_val(p)) for p in _rest)/10000:,.0f} 万美元）")
+        if w.get("action"):
+            L.append(f"  这个小时：{w['action']}")
+    if d.get("stocks_up") or d.get("stocks_down"):
+        L += ["", "【关注的股票】",
+              f"涨幅：{d.get('stocks_up','')} · 降幅：{d.get('stocks_down','')}"]
+    return "\n".join(L)
+
+def format_weekly_report(w):
+    """每周战报：上周预测成绩 + 巨鲸盈亏排行（金额 realized 口径）。"""
+    lines = [f"🌲 森林时钟 · 周报（{w['week_label']}）", "",
+             f"上周预测对了 {w['pred_hit']} 次，错了 {w['pred_n'] - w['pred_hit']} 次（已结算 {w['pred_n']} 次）。",
+             "", "【巨鲸上周盈亏排行】"]
+    if not w.get("whales"):
+        lines.append("上周没有巨鲸平仓记录。")
+    for i, (label, pnl) in enumerate(w.get("whales") or [], 1):
+        lines.append(f"{i}. {label} {'赚' if pnl >= 0 else '亏'} {_usd(abs(pnl))}")
+    return "\n".join(lines)

@@ -122,7 +122,7 @@ def test_risk_endpoint(tmp_path):
         assert st == 200
         body = json.loads(b)
         assert body["sim_positions"] and body["manual_positions"]
-        assert "账户风险" in ds.PAGE and "renderRisk" in ds.PAGE
+        assert 'id="riskbody"' not in ds.PAGE and "renderRisk" not in ds.PAGE  # impl 整页：账户风险前端无入口、后端接口保留
     finally:
         srv.shutdown()
         if old_engine is None:

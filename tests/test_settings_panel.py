@@ -99,15 +99,12 @@ def test_whale_notify_off_sends_nothing(tmp_path):
     assert e.notify.sent == [] and e.emails == []
 
 
+
 def test_page_wires_settings_defs():
     page = ds.PAGE
-    assert "/api/settings/alert-type" in page and "SETTINGS_DEFS" in page
-    assert "FCUI.init" in page and 'id="pageMenu"' in page and 'id="globalMenu"' in page
-    assert 'id="refresh"' not in page and "cPhase" not in page
-    # 原型第二版：巨鲸横排胶囊 + 持仓卡片 + 预测人话 + 菜单扩容
-    assert 'id="whaleChips"' in page and 'id="wposCards"' in page
-    assert "fc-m-whale" in page and "fc-m-status" in page and "每只巨鲸单独设置" in page
-    assert "过去十次大约对" in page and "查看详情" in page and "whale:" in page
+    for ep in ("/api/settings/notify", "/api/whale/config", "/api/settings/chain-toggle", "/api/sim/hold", "/api/sim/reset"):
+        assert ep in page, ep  # impl 整页接线：开关/启停/模拟仓操作走真实接口
+    assert "过去十次大约对" in page and 'id="pred"' in page  # 预测模块大字（impl id）
 
 
 def _get(port, path):
@@ -156,7 +153,7 @@ def test_settings_debug_endpoints(tmp_path):
         assert st == 200 and isinstance(j.get("lines"), list)
         st, j = _post(port, "/api/chain/add", {"address": "0x1234567890abcdef", "label": "测试链上"})
         assert st == 200 and j["ok"] is True
-        assert e.chain.eth_addrs.get("0x1234567890abcdef") == "测试链上"
+        assert e.chain.eth_addrs.get("测试链上") == "0x1234567890abcdef"  # 字典约定 {标签: 地址}，与 _tick/-env 口径一致
         st, j = _get(port, "/api/chain")
         assert any(a.get("label") == "测试链上" for a in j.get("addresses", []))
         st, j = _get(port, "/api/settings")

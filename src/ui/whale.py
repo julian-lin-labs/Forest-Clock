@@ -53,7 +53,7 @@ class HyperliquidWhale:
     def __init__(self, address: str = DEFAULT_ADDRESS, poll_sec: int = POLL_SEC,
                  on_event=None, label: str = "巨鲸",
                  move_threshold_usd: float = MOVE_THRESHOLD_USD,
-                 notify_tg: bool = True, notify_email: bool = True, digest: bool = True,
+                 notify_tg: bool = True, notify_email: bool = True, digest: bool = True, enabled: bool = True,
                  joined_at: float | None = None, joined_account_value: float | None = None,
                  xyz_baseline_adjusted: bool = False,
                  health_cb=None) -> None:
@@ -64,6 +64,7 @@ class HyperliquidWhale:
         self.notify_tg = bool(notify_tg)                      # 是否发电报
         self.notify_email = bool(notify_email)                # 是否发邮件
         self.digest = bool(digest)                            # 是否加入每小时汇报
+        self.enabled = bool(enabled)                          # 是否启用该地址监控（侧边栏开关）
         self.joined_at = joined_at                            # 加入关注的时间戳
         self.joined_account_value = joined_account_value      # 加入时的账户总价值（用于计算加入后盈亏）
         self._on_event = on_event          # 回调：on_event(event_dict)
@@ -85,7 +86,7 @@ class HyperliquidWhale:
             "move_threshold_usd": self.move_threshold_usd,
             "notify_tg": self.notify_tg,
             "notify_email": self.notify_email,
-            "digest": self.digest,
+            "enabled": getattr(self, "enabled", True), "digest": self.digest,
             "joined_at": self.joined_at,
             "joined_account_value": self.joined_account_value,
             "xyz_baseline_adjusted": self._xyz_baseline_adjusted,
@@ -103,6 +104,7 @@ class HyperliquidWhale:
             notify_tg=cfg.get("notify_tg", True),
             notify_email=cfg.get("notify_email", True),
             digest=cfg.get("digest", True),
+            enabled=bool(cfg.get("enabled", True)),
             joined_at=cfg.get("joined_at"),
             joined_account_value=cfg.get("joined_account_value"),
             xyz_baseline_adjusted=bool(cfg.get("xyz_baseline_adjusted", False)),
@@ -112,6 +114,7 @@ class HyperliquidWhale:
     # ---------- 采集 ----------
 
     @staticmethod
+
     def _parse_clearinghouse(d: dict) -> dict:
         ms = d.get("marginSummary", {}) or {}
         positions = []
@@ -214,7 +217,11 @@ class HyperliquidWhale:
 
     def _close_price(self, fills: list[dict], coin: str, prev_szi: float, marks, prev):
         """平仓成交价优先级：本仓位平仓成交(Close *)加权均价 → 反向开仓成交(旧口径兜底)
-        → 检测时现价(mark) → 上一快照 mark；全无返回 (None, 'unknown')，禁止 0.0 冒充。"""
+        → 检测时现价(mark) → 上一快照 mark；全无返回 (None, 'unknown')，禁止 0.0 冒充。
+
+        返回 (价格, 依据, 成交时间ms)。成交时间ms 为 0 表示没拿到成交（价格来自本轮现价/上帧 mark），
+        调用方不得把它当成交时间用。
+        """
         want_dir = "Close Long" if prev_szi > 0 else "Close Short"
         bucket: dict[int, dict] = {}
         for f in fills:
@@ -228,17 +235,17 @@ class HyperliquidWhale:
         if bucket:
             latest = max(bucket.values(), key=lambda b: b["ts_ms"])
             if latest["sz_sum"]:
-                return round(latest["px_sz"] / latest["sz_sum"], 6), "fills_close"
+                return round(latest["px_sz"] / latest["sz_sum"], 6), "fills_close", latest["ts_ms"]
         opp_side = "空" if prev_szi > 0 else "多"
         info = self._open_time_for(fills, coin, opp_side)
         if info and info.get("open_sz", 0) > 0:
-            return info["avg_px"], "fills_open_opposite"
+            return info["avg_px"], "fills_open_opposite", int(info.get("open_ms") or 0)
         if marks and marks.get(coin):
-            return marks[coin], "mark_now"
+            return marks[coin], "mark_now", 0
         pm = self._prev_get(prev, "mark_px")
         if pm:
-            return pm, "prev_mark"
-        return None, "unknown"
+            return pm, "prev_mark", 0
+        return None, "unknown", 0
 
     def _detect_change(self, positions: list[dict], fills: list[dict], marks: dict | None = None) -> list[dict]:
         """对比前后 szi，识别新开仓/平仓/方向反转/增减仓；仅返回超阈值的有效异动。
@@ -268,11 +275,16 @@ class HyperliquidWhale:
             close_px = None
             pnl_est = None
             pnl_basis = None
+            trade_ms = 0
             if kind in ("平仓", "方向反转"):
-                close_px, pnl_basis = self._close_price(fills, coin, prev, marks, prev_raw)
+                close_px, pnl_basis, trade_ms = self._close_price(fills, coin, prev, marks, prev_raw)
                 entry_px = close_px
                 if close_px is not None and prev_entry:
                     pnl_est = round((close_px - prev_entry) * abs(prev) * (1 if prev > 0 else -1), 2)
+            else:
+                info = self._open_time_for(fills, coin, p.get("side") or ("多" if p["szi"] > 0 else "空"))
+                if info:
+                    trade_ms = int(info.get("open_ms") or 0)
             events.append({"kind": kind, "coin": coin, "side": p["side"], "label": self.label, "address": self.address,
                            "szi": p["szi"], "prev_szi": prev, "delta_szi": delta,
                            "entry_px": entry_px, "prev_entry_px": prev_entry, "close_px": close_px, "pnl_est": pnl_est,
@@ -280,7 +292,9 @@ class HyperliquidWhale:
                            "notional": p["notional"],
                            "leverage": p.get("leverage"), "upnl": p.get("upnl", 0.0),
                            "liq_px": p.get("liq_px"),
-                           "delta_usd": abs(delta) * entry_px if entry_px else 0.0, "ts": time.time()})
+                           # 事件时间 = 真实成交时间；取不到成交时留 0 由上层补采集时刻（去重键另用 trade_ms）
+                           "trade_ms": trade_ms,
+                           "delta_usd": abs(delta) * entry_px if entry_px else 0.0, "ts": (trade_ms / 1000.0) if trade_ms else time.time()})
         for coin, prev_raw in self._prev_positions.items():
             prev = self._prev_szi(prev_raw)
             if coin not in cur and prev != 0:
@@ -299,20 +313,23 @@ class HyperliquidWhale:
                     continue
                 self._absent_streak.pop(coin, None)
                 # 整仓消失路径：成交价 fills 反向成交 → 本轮现价 → 上一快照 mark；禁止 0.00（bug 根因恒 None 分支已改）
-                close_px, pnl_basis = self._close_price(fills, coin, prev, marks, prev_raw)
+                close_px, pnl_basis, trade_ms = self._close_price(fills, coin, prev, marks, prev_raw)
                 prev_entry = self._prev_get(prev_raw, "open_avg_px") or self._prev_get(prev_raw, "entry_px")
                 pnl_est = (round((close_px - prev_entry) * abs(prev) * (1 if prev > 0 else -1), 2)
                            if close_px is not None and prev_entry else None)
                 events.append({"kind": "平仓", "coin": coin, "side": "-", "label": self.label, "address": self.address,
                                "szi": 0.0, "prev_szi": prev, "delta_szi": -prev, "entry_px": close_px, "prev_entry_px": prev_entry,
                                "close_px": close_px, "pnl_est": pnl_est, "pnl_basis": pnl_basis,
+                               "trade_ms": trade_ms,
                                "notional": 0.0, "delta_usd": abs(prev) * close_px if close_px else 0.0,
-                               "ts": time.time()})
+                               "ts": (trade_ms / 1000.0) if trade_ms else time.time()})
         return events
 
     # ---------- 主循环 ----------
 
     def _tick(self) -> tuple[bool, str | None]:
+        if not getattr(self, "enabled", True):
+            return True, None  # 已暂停：不采集、不检测事件（快照保留上次）
         try:
             state = self._fetch_state()
             fills = self._fetch_fills()
@@ -329,11 +346,14 @@ class HyperliquidWhale:
                     p["open_avg_px"] = info["avg_px"]
             first = not self._primed
             events = self._detect_change(state["positions"], fills, marks)
-            # 事件时间用真实开/加仓成交时间（有则用），否则用采集时刻
+            # 事件时间用真实成交时间（开/加/减/平仓各自的成交时刻），取不到才用采集时刻。
+            # 平仓/反转在 _detect_change 里已按 Close 成交时间算好，不能被开仓时间覆盖。
             now_s = time.time()
             open_ms_map = {p["coin"]: p.get("open_ms") for p in state["positions"]}
             for e in events:
-                e["ts"] = (open_ms_map.get(e["coin"]) or int(now_s * 1000)) / 1000.0
+                if not e.get("trade_ms"):
+                    e["trade_ms"] = int(open_ms_map.get(e["coin"]) or 0)
+                e["ts"] = (e["trade_ms"] or int(now_s * 1000)) / 1000.0
                 e["trade_s"] = e["ts"]   # 明确：这是成交时间
             _new_prev = {p["coin"]: {
                 "szi": p["szi"], "entry_px": p.get("entry_px"),
@@ -404,8 +424,10 @@ class HyperliquidWhale:
         """格式化为电报汇报段（拼接进预测消息）。"""
         snap = self.get_snapshot()
         title = f"🐋 巨鲸关注：{self.label}" if zh else f"🐋 Whale Watch: {self.label}"
-        if not snap.get("ok") or not snap.get("positions"):
-            return (title + "\n• 暂无持仓数据" if zh else title + "\n• No position data")
+        if not snap.get("ok"):
+            return (title + "\n• 持仓数据获取中" if zh else title + "\n• Fetching positions")
+        if not snap.get("positions"):
+            return (title + "\n• 暂无持仓" if zh else title + "\n• No positions")
         lines = [title]
         # 每地址最多列 5 条：BTC/ETH 优先，其余按名义价值降序；超出的标注未列示数（整点汇报防刷屏）
         def _prio(p):
@@ -453,7 +475,8 @@ def format_event(event: dict) -> str:
             f"• {event['coin']} {event['side']}｜持仓 {event['prev_szi']:,.4f} → {event['szi']:,.4f}"
             f"（变动 ${event['delta_usd']:,.0f}）\n"
             f"• 成交价 {epx_s}｜杠杆 {lev_s}｜浮动盈亏 {upnl_s} USDT{liq_s}{pnl_s}\n"
-            f"• 成交时间 {open_s}")
+            f"• 成交时间 {open_s}"
+            f"\n• {event['coin']}{'空仓' if event.get('szi', 0) == 0 else '持仓 ' + format(abs(event.get('szi', 0)), ',.4f') + ' ≈$' + format(event.get('notional', 0) or 0, ',.0f')}")
 
 
 class WhaleWatchlist:
@@ -508,9 +531,29 @@ class WhaleWatchlist:
     # ---------- 增删改查 ----------
 
     def list(self) -> list[dict]:
-        """返回所有地址的配置列表（供前端展示）。固定顺序：1号→2号→3号在前，其余按加入顺序。"""
+        """返回所有地址的配置列表（供前端展示）。固定顺序：1号→2号→3号在前，其余按加入顺序。
+
+        每条带上当前持仓明细（positions），每条含：
+        qty(仓位数量)、value(名义价值)、entry(开仓价)、upnl(浮动盈亏)、open_ms(开仓时间ms)。
+        """
         with self._lock:
-            items = [w.to_config() for w in self.whales.values()]
+            items = []
+            for w in self.whales.values():
+                item = dict(w.to_config())
+                snap = w.get_snapshot() or {}
+                item["positions"] = [
+                    {
+                        "coin": p.get("coin"),
+                        "side": p.get("side"),
+                        "qty": abs(float(p.get("szi") or 0)),
+                        "value": float(p.get("notional") or 0),
+                        "entry": float(p.get("entry_px") or 0),
+                        "upnl": float(p.get("upnl") or 0),
+                        "open_ms": p.get("open_ms") or 0,
+                    }
+                    for p in (snap.get("positions") or [])
+                ]
+                items.append(item)
         return sorted(items, key=lambda w: next((v for k, v in {'1号': 0, '2号': 1, '3号': 2}.items() if k in (w.get('label') or '')), 99))
 
     def add(self, address: str, label: str = "", threshold: float = MOVE_THRESHOLD_USD,
@@ -576,6 +619,8 @@ class WhaleWatchlist:
                 w.notify_email = bool(kwargs["notify_email"])
             if "digest" in kwargs and kwargs["digest"] is not None:
                 w.digest = bool(kwargs["digest"])
+            if "enabled" in kwargs and kwargs["enabled"] is not None:
+                w.enabled = bool(kwargs["enabled"])
             self._save()
             return w.to_config()
 

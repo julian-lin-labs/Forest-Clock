@@ -1,0 +1,261 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		build:ForestClockApp.swift /* ForestClockApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC0000000000000000000001 /* ForestClockApp.swift */; };
+		build:ContentView.swift /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC0000000000000000000003 /* ContentView.swift */; };
+		build:APIClient.swift /* APIClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC0000000000000000000005 /* APIClient.swift */; };
+		build:Models.swift /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC0000000000000000000007 /* Models.swift */; };
+		build:Theme.swift /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC0000000000000000000009 /* Theme.swift */; };
+		build:MarketView.swift /* MarketView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC000000000000000000000B /* MarketView.swift */; };
+		build:PositionView.swift /* PositionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC000000000000000000000D /* PositionView.swift */; };
+		build:NewsView.swift /* NewsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC000000000000000000000F /* NewsView.swift */; };
+		build:KLineChart.swift /* KLineChart.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC0000000000000000000011 /* KLineChart.swift */; };
+		FC0000000000000000000014 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = FC0000000000000000000013 /* Assets.xcassets */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		FC0000000000000000000001 /* ForestClockApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ForestClockApp.swift; sourceTree = "<group>"; };
+		FC0000000000000000000003 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+		FC0000000000000000000005 /* APIClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APIClient.swift; sourceTree = "<group>"; };
+		FC0000000000000000000007 /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
+		FC0000000000000000000009 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
+		FC000000000000000000000B /* MarketView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarketView.swift; sourceTree = "<group>"; };
+		FC000000000000000000000D /* PositionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PositionView.swift; sourceTree = "<group>"; };
+		FC000000000000000000000F /* NewsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NewsView.swift; sourceTree = "<group>"; };
+		FC0000000000000000000011 /* KLineChart.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KLineChart.swift; sourceTree = "<group>"; };
+		FC0000000000000000000013 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		FC000000000000000000001A /* ForestClock.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = ForestClock.app; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		FC000000000000000000001D /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		FC0000000000000000000015 = {
+			isa = PBXGroup;
+			children = (
+				FC0000000000000000000017 /* ForestClock */,
+				FC0000000000000000000016 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		FC0000000000000000000016 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				FC000000000000000000001A /* ForestClock.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		FC0000000000000000000017 /* ForestClock */ = {
+			isa = PBXGroup;
+			children = (
+				FC0000000000000000000001 /* ForestClockApp.swift */,
+				FC0000000000000000000003 /* ContentView.swift */,
+				FC0000000000000000000005 /* APIClient.swift */,
+				FC0000000000000000000007 /* Models.swift */,
+				FC0000000000000000000009 /* Theme.swift */,
+				FC000000000000000000000B /* MarketView.swift */,
+				FC000000000000000000000D /* PositionView.swift */,
+				FC000000000000000000000F /* NewsView.swift */,
+				FC0000000000000000000011 /* KLineChart.swift */,
+				FC0000000000000000000013 /* Assets.xcassets */,
+			);
+			path = ForestClock;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		FC0000000000000000000019 /* ForestClock */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = FC0000000000000000000023 /* Build configuration list for PBXNativeTarget "ForestClock" */;
+			buildPhases = (
+				FC000000000000000000001C /* Sources */,
+				FC000000000000000000001D /* Frameworks */,
+				FC000000000000000000001E /* Resources */,
+			);
+			buildRules = ();
+			dependencies = ();
+			name = ForestClock;
+			productName = ForestClock;
+			productReference = FC000000000000000000001A /* ForestClock.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		FC000000000000000000001B /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					FC0000000000000000000019 = {
+						CreatedOnToolsVersion = 16.0;
+					};
+				};
+			};
+			buildConfigurationList = FC0000000000000000000024 /* Build configuration list for PBXProject "ForestClock" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = FC0000000000000000000015;
+			productRefGroup = FC0000000000000000000016 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				FC0000000000000000000019 /* ForestClock */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		FC000000000000000000001E /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				FC0000000000000000000014 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		FC000000000000000000001C /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				FC0000000000000000000002 /* ForestClockApp.swift in Sources */,
+				FC0000000000000000000004 /* ContentView.swift in Sources */,
+				FC0000000000000000000006 /* APIClient.swift in Sources */,
+				FC0000000000000000000008 /* Models.swift in Sources */,
+				FC000000000000000000000A /* Theme.swift in Sources */,
+				FC000000000000000000000C /* MarketView.swift in Sources */,
+				FC000000000000000000000E /* PositionView.swift in Sources */,
+				FC0000000000000000000010 /* NewsView.swift in Sources */,
+				FC0000000000000000000012 /* KLineChart.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		FC0000000000000000000021 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf";
+				ENABLE_STRICT_CONCURRENCY = minimal;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		FC0000000000000000000022 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = YES;
+				DEBUG_INFORMATION_FORMAT = "dwarf";
+				ENABLE_STRICT_CONCURRENCY = minimal;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+			};
+			name = Release;
+		};
+		FC000000000000000000001F /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.forestclock.app";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		FC0000000000000000000020 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.forestclock.app";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		FC0000000000000000000023 /* Build configuration list for PBXNativeTarget "ForestClock" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				FC000000000000000000001F /* Debug */,
+				FC0000000000000000000020 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		FC0000000000000000000024 /* Build configuration list for PBXProject "ForestClock" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				FC0000000000000000000021 /* Debug */,
+				FC0000000000000000000022 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = FC000000000000000000001B /* Project object */;
+}

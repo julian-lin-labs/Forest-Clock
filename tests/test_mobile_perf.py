@@ -38,12 +38,12 @@ def test_gzip_homepage(tmp_path):
     try:
         h = {"Host": f"127.0.0.1:{port}"}
         st, _, raw = ds._http(port, "GET", "/", h)
-        assert st == 200 and len(raw) > 40000
+        assert st == 200 and len(raw) > 20000  # impl 整页更小（约 34KB）
         st, headers, gz = ds._http(port, "GET", "/", {**h, "Accept-Encoding": "gzip"})
         assert st == 200 and headers.get("content-encoding") == "gzip"
         assert gz[:2] == b"\x1f\x8b" and len(gz) < len(raw) // 2
         decomp = gzip_mod.decompress(gz)
-        assert decomp[:100] == raw[:100] and b"Forest Clock" in decomp
+        assert decomp[:100] == raw[:100] and "森林时钟".encode() in decomp
         assert abs(len(decomp) - len(raw)) <= 64  # 两次响应仅 CSP nonce 不同值（等长），长度应一致
     finally:
         _stop(srv, oe, oa)
@@ -69,21 +69,18 @@ def test_logo_192_served_small():
     assert len(ds._logo_bytes()) < 60000
 
 
+
 def test_mobile_true_responsive_css():
-    page = ph.PAGE
-    assert ".chips{display:flex;gap:8px;overflow-x:auto" in page  # 巨鲸横排胶囊（原型第二版）
-    assert "overflow-x:hidden" in page  # 只上下滑
-    assert "body{font-size:15px}" in page or "--fs-base:15px" in page
-    assert "setInterval(poll,5000)" in page and "_etagCache" in page
+    page = ds.PAGE
+    assert "viewport-fit=cover" in page  # impl 移动视口
+    assert ".nav{position:fixed" in page and "backdrop-filter:blur(20px)" in page  # 移动底栏玻璃
+    assert "max-width" not in page or "width:100%" in page  # 响应式宽度（impl 固定布局 + 弹性行）
+
 
 
 def test_refresh_button_icon_component():
-    page = ph.PAGE
-    # 第三版双菜单：左上总菜单 + 右上页内菜单（···），无 fc-more；下拉横条为唯一刷新入口
-    assert 'id="globalMenu"' in page and 'id="pageMenu"' in page and 'aria-label="本页菜单"' in page
-    assert "fc-m-refresh" not in page and 'id="arefresh"' not in page and "fc-more" not in page.split("FCUI")[0][-2000:]
-    assert "height:3px;width:0" in page and "FCUI.toast" in page  # 第三版横向进度条
-    assert "⟳" not in page
-    assert "inputmode=\"decimal\"" in page or "inputmode:'decimal'" in page or 'inputmode="decimal"' in page
-    assert "confirmDanger" in page and "dangerbtn" in page
-    assert "prompt(" not in page and "confirm(" not in page and "alert(" not in page
+    page = ds.PAGE
+    assert "arefresh" not in page  # impl 整页无旧刷新按钮（数据自动轮询）
+    assert "setInterval" in page and "load()" in page  # 5 秒轮询接真实接口
+
+

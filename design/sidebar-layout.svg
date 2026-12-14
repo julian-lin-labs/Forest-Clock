@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="390" height="800" font-family="-apple-system,sans-serif">
+<defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#eef3ee"/><stop offset="1" stop-color="#f7f7f5"/></linearGradient></defs>
+<rect width="390" height="800" fill="url(#bg)"/>
+<text x="220" y="200" font-size="15" fill="#c9cdc9">行情页（露出）</text>
+<rect x="0" y="0" width="210" height="800" fill="#ffffff" opacity="0.88"/>
+<text x="28" y="84" font-size="22" font-weight="700" fill="#131722">森林时钟</text>
+<circle cx="44" cy="168" r="14" fill="#d1e4d4"/><text x="38" y="174" font-size="13" fill="#195432">◔</text>
+<text x="70" y="174" font-size="17" fill="#131722">通知</text>
+<text x="178" y="174" font-size="15" fill="#8a8f98">›</text>
+<circle cx="44" cy="232" r="14" fill="#d1e4d4"/><text x="38" y="238" font-size="13" fill="#195432">≈</text>
+<text x="70" y="238" font-size="17" fill="#131722">巨鲸与链上</text>
+<text x="178" y="238" font-size="15" fill="#8a8f98">›</text>
+<circle cx="44" cy="296" r="14" fill="#d1e4d4"/><text x="38" y="302" font-size="13" fill="#195432">◎</text>
+<text x="70" y="302" font-size="17" fill="#131722">账户</text>
+<text x="178" y="302" font-size="15" fill="#8a8f98">›</text>
+<circle cx="44" cy="360" r="14" fill="#d1e4d4"/><text x="38" y="366" font-size="13" fill="#195432">⚙</text>
+<text x="70" y="366" font-size="17" fill="#131722">调试与反馈</text>
+<text x="178" y="366" font-size="15" fill="#8a8f98">›</text>
+<text x="28" y="720" font-size="12" fill="#8a8f98">版本 2.1</text>
+</svg>

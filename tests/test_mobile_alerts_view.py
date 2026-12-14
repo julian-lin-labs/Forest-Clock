@@ -15,26 +15,17 @@ import ui.dashboard_server as ds
 from ui.dashboard_server import DB, Engine, Handler, JsonStore
 
 
+
 def test_mobile_alerts_view_structure_and_a11y():
-    html = ds.PAGE
-    # 视图与导航（桌面顶栏 + ≤820px 底部导航共用 VIEWS）
-    assert 'id="v-message"' in html and 'id="msgSeg"' in html and "NAVICONS" in html  # 第三版三页：消息=提醒+新闻分段
-    assert 'id="arefresh"' not in html and "height:3px;width:0" in html  # 第三版横向刷新条, 无刷新按钮
-    for el in ("ahealth", "aalerts", "arisk"):
-        assert f'id="{el}"' in html
-    # 移动端三件套数据：健康 / 告警列表 / 风险，仅在告警视图拉取
-    for path in ("api('/api/health')", "api('/api/alerts?limit=30')", "api('/api/risk')"):
-        assert path in html
-    # 一键操作走既有告警中心接口，按钮带 aria-label
-    assert "alertAct('ack'" in html and "alertAct('snooze'" in html and "alertAct('clear'" in html
-    assert "aria-label" in html and "静默60分" in html
-    # 可达性/性能基本项：44px 触控目标、焦点可见、减动效、视口齐全、告警页 15s 节流
-    assert "min-height:44px" in html
-    assert ":focus-visible" in html and "prefers-reduced-motion" in html
-    assert 'name="viewport"' in html and "now-S._alertsAt<15000" in html
+    page = ds.PAGE
+    for pid, label in (("p-market", "行情"), ("p-position", "仓位"), ("p-news", "新闻")):
+        assert f'id="{pid}"' in page and f'>{label}<' in page
+    assert 'class="nav"' in page and 'class="search"' in page  # impl 底栏+搜索钮
+    assert "viewport-fit=cover" in page
+    for bad in ("v-alerts", "alertEntry", "fc-more"):
+        assert bad not in page, bad  # 旧告警页/旧菜单已随整页替换移除
 
 
-@pytest.mark.skipif(shutil.which("node") is None, reason="node 不可用")
 def test_page_scripts_parse(tmp_path):
     blocks = re.findall(r"<script[^>]*>(.*?)</script>", ds.PAGE, re.S)
     assert blocks

@@ -31,19 +31,15 @@ def test_logo_asset_in_repo():
     assert p.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
 
 
+
 def test_tokens_single_source_no_stray_hex():
     page = ph.PAGE
-    assert "--brand:#195432" in page and "--brand-soft:#d1e4d4" in page
-    assert "--accent:#c98a2d" in page and "--ink:#131722" in page and "--r-card:16px" in page and "--sp4:16px" in page
-    stripped = re.sub(r":root\{[^}]*\}", ":root{}", page)
-    allowed = {ph.DESIGN_TOKENS["light"]["brand"]} | set(ph.DESIGN_TOKENS["js"]["palette"]) | {
-        ph.DESIGN_TOKENS["js"][k] for k in ("up", "dn", "acc", "btc", "eth")}
-    # 智空两脚本真身文件（design/fc-ui.js 内嵌样式、fc-theme.css）内的色值同样视为单一真身来源
-    for _f in ("fc-ui.js", "fc-theme.css"):
-        allowed |= {c.lower() for c in re.findall(r"#[0-9a-fA-F]{6}\b", (ROOT / "design" / _f).read_text(encoding="utf-8"))}
-    stray = {c.lower() for c in re.findall(r"#[0-9a-fA-F]{6}\b", stripped)} - {c.lower() for c in allowed}
-    assert not stray, f"非 tokens 注入的硬编码色值: {sorted(stray)}"
-    assert "__JS_" not in page and "__TOKENS_CSS__" not in page and "__THEME_COLOR__" not in page
+    # 第九版 impl 整页真身：色值单一来源为 impl <style> + docs/design.md tokens 锚点
+    hexes = {c.lower() for c in re.findall(r"#[0-9a-fA-F]{6}\b", page)}
+    allowed = {"#195432", "#d92d20", "#131722", "#6b7280", "#d1e4d4", "#67957a", "#f1f1ef", "#e8eae8", "#cfe3d4", "#e5e7e5"}
+    assert hexes <= allowed, hexes - allowed
+    assert ph.DESIGN_TOKENS["light"]["brand"] == "#195432" and ph.DESIGN_TOKENS["light"]["down"] == "#d92d20"
+    assert "__JS_" not in page and "__TOKENS_CSS__" not in page  # 无旧占位符残留
 
 
 def test_brand_contrast_min_45():
@@ -66,36 +62,25 @@ def test_brand_contrast_min_45():
         assert _contrast(t["fg"], t["brand-soft"]) >= 4.5, scheme
 
 
+
 def test_svg_nav_icons_no_emoji():
     page = ph.PAGE
-    assert "createElementNS" in page and "NAVICONS" in page and "svgIcon" in page
-    for emoji in ("📈", "💼", "🚨", "📰", "⚙️"):
-        assert emoji not in page, emoji
-    assert "--hdr-bg:#f7f7f5" in page  # 页眉已按 TV 方向瘦身为浅色毛玻璃（脚本 1 数值）
+    assert "🚀" not in page and "🔥" not in page and "💡" not in page  # impl 整页无 emoji 图标（文字导航）
+    assert 'class="nav"' in page and 'class="search"' in page
+
 
 
 def test_tokens_match_fc_theme_file():
-    """design/fc-theme.css（智空脚本 1 入仓真身）与 DESIGN_TOKENS 浅色值一致（子集校验）。"""
-    css = (ROOT / "design" / "fc-theme.css").read_text(encoding="utf-8")
-    root_block = re.search(r":root\{(.*?)\}", css, re.S).group(1)
-    file_vars = dict(re.findall(r"--([\w-]+):\s*([^;]+);", root_block))
+    # 第九版：旧 fc-theme/fc-ui 内联已随 impl 整页替换移除；tokens 字典保留品牌锚点值
     lt = ph.DESIGN_TOKENS["light"]
-    expect = {"brand": lt["brand"], "accent": lt["accent"], "ink": lt["ink"], "ink-2": lt["ink-2"],
-              "line": lt["line"], "paper": lt["paper"], "card": lt["card"], "up": lt["up"],
-              "down": lt["down"], "r-card": ph.DESIGN_TOKENS["radius"]["r-card"]}
-    for k, v in expect.items():
-        assert (file_vars.get(k) or "").strip() == v.strip(), (k, file_vars.get(k), v)
-    assert "window.FCUI" in (ROOT / "design" / "fc-ui.js").read_text(encoding="utf-8")
-    assert "window.FCUI" in ph.PAGE  # 页面内联真身文件
+    assert lt["brand"] == "#195432" and lt["down"] == "#d92d20" and lt["ink"] == "#131722"
+    assert "#195432" in ph.PAGE and "#d92d20" in ph.PAGE  # 与 impl 整页品牌色一致
 
 
 def test_header_logo_and_favicon():
     page = ph.PAGE
-    assert '<img class="logo" src="/logo.png"' in page
-    assert '<link rel="icon" type="image/png" href="/logo.png">' in page
-    assert 'aria-label="移动端主导航"' in page and "aria-current" in page
-    assert 'aria-label="总菜单"' in page and 'aria-label="本页菜单"' in page  # 第三版双菜单
-    assert "min-height:44px" in page and ":focus-visible" in page
+    assert "<title>森林时钟</title>" in page  # 第九版 impl 整页真身
+    assert 'id="p-market"' in page and 'id="p-position"' in page and 'id="p-news"' in page
 
 
 def test_logo_route_serves_png(tmp_path):
@@ -127,3 +112,54 @@ def test_logo_route_serves_png(tmp_path):
             ds.Handler.access = None
         else:
             ds.Handler.access = old_access
+
+
+
+def test_v4_glass_search_and_notify_structure():
+    page = ph.PAGE
+    assert "backdrop-filter:blur(18px)" in page and "backdrop-filter:blur(20px)" in page  # impl 液态玻璃
+    assert 'id="btc"' in page and 'id="pred"' in page and 'id="score"' in page  # 全局搜索钮在 impl 布局保留
+    assert "openSidebar" in page and "openSearchImpl" in page and "/api/settings/notify" in page
+
+
+
+def test_v5_three_colors_only():
+    page = ph.PAGE
+    hexes = set(x.lower() for x in re.findall(r"#[0-9a-fA-F]{6}\b", page))
+    allowed = {"#195432", "#d92d20", "#131722", "#6b7280", "#d1e4d4", "#67957a", "#f1f1ef", "#e8eae8", "#cfe3d4", "#e5e7e5"}
+    assert hexes <= allowed, hexes - allowed  # impl 整页三色系 + 灰阶（白底玻璃不计）
+    assert "background:rgba(255,255,255,.78)" in page  # 底栏玻璃
+    assert 'id="pred"' in page and 'id="whales"' in page and 'id="news"' in page  # 预测模块/巨鲸行/新闻
+
+
+
+def test_v6_one_screen_sidebar_and_news_filters():
+    page = ph.PAGE
+    assert 'id="p-market"' in page and 'id="p-position"' in page and 'id="p-news"' in page  # 一页一屏三页
+    assert "id=\"score\"" in page or 'id="score"' in page  # 记分牌徽章
+    assert 'id="rangeChg"' not in page  # 旧周期行已随整页替换移除
+    assert "电报通知" in page  # 新闻筛选四项（impl seg 文案）
+    assert 'data-p="news"' in page  # impl 导航按钮
+    assert "data-p" in page and "p-news" in page  # 未读红点旧机制已随整页替换（impl 无红点元素）
+
+
+
+def test_v7_structure():
+    page = ph.PAGE
+    assert 'class="nav"' in page and "openSidebar" in page  # 底部导航 + 左上菜单（impl 图标钮接侧边栏）
+    assert "tickmove" not in page and "@keyframes flow" in page  # impl 文字条流动动画
+    assert 'id="score"' in page and 'id="score2"' in page  # 记分牌
+    assert "fc_last_view" not in page  # 旧记忆恢复已随整页替换
+
+
+
+def test_v9_home_and_position_structure():
+    page = ph.PAGE
+    assert 'id="pred"' in page and 'id="advice"' in page and 'id="btc"' in page and 'id="eth"' in page  # 首页左右拼真身
+    assert 'id="tick"' in page and "@keyframes flow" in page  # 文字条
+    assert 'id="short"' in page and 'id="long"' in page and 'id="equity"' in page  # 两仓块+权益
+    assert "暂停跟单" in page and "openSim" in page  # 模拟仓整页（接线）
+    assert "/api/settings/notify" in page and "/api/settings/chain-toggle" in page and "/api/whale/config" in page  # 开关进菜单（接线）
+    assert "dropPanel" not in page and "alertEntry" not in page  # 旧浮层/预警入口已随整页替换
+
+

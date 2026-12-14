@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import pathlib
 import threading
 from http.server import ThreadingHTTPServer
 
@@ -121,6 +122,6 @@ def test_engine_cache_and_endpoint(tmp_path, monkeypatch):
 
 
 def test_frontend_fundamentals_entry():
-    assert 'id="fundbox"' in ds.PAGE
-    assert "/api/stocks/fundamentals?symbol=" in ds.PAGE
-    assert "基本面快照（SEC EDGAR 年报）" in ds.PAGE
+    # 第九版 impl 整页无股票基本面卡（股票入口收进新闻「关注股」档）；后端接口保留
+    assert 'id="p-news"' in ds.PAGE and "关注股" in ds.PAGE
+    assert "/api/stocks/fundamentals" in (pathlib.Path(ds.__file__).read_text(encoding="utf-8"))

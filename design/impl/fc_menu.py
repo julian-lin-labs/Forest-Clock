@@ -1,0 +1,31 @@
+"""菜单逻辑定版（智空）：左上全局设置，右上本页功能。"""
+SIDEBAR = [
+    {"key":"notify","label":"通知","icon":"bell","children":[
+        {"key":"tg","label":"电报通知","type":"switch"},
+        {"key":"email","label":"邮件通知","type":"switch"},
+        {"key":"hourly","label":"整点汇报","type":"switch"},
+        {"key":"dnd","label":"静默时段","type":"time_range"}]},
+    {"key":"whale","label":"巨鲸与链上","icon":"wave","children":[
+        {"key":"whale_list","label":"巨鲸列表","type":"switch_list"},
+        {"key":"chain_list","label":"链上地址","type":"switch_list"},
+        {"key":"add_whale","label":"添加巨鲸","type":"fullscreen"},
+        {"key":"add_chain","label":"添加地址","type":"fullscreen"}]},
+    {"key":"account","label":"账户","icon":"circle","children":[
+        {"key":"chart_style","label":"图线样式","type":"choice","options":["圆形","曲线","不显示"]},
+        {"key":"reset_sim","label":"重置模拟盘","type":"confirm"},
+        {"key":"account_detail","label":"账户详情","type":"fullscreen"}]},
+    {"key":"debug","label":"调试与反馈","icon":"gear","children":[
+        {"key":"test_notify","label":"发送测试通知","type":"action"},
+        {"key":"logs","label":"查看日志","type":"fullscreen"},
+        {"key":"feedback","label":"反馈问题","type":"fullscreen"},
+        {"key":"about","label":"关于版本","type":"info"}]},
+]
+PAGE_MENUS = {
+    "market":[{"key":"chart","label":"图表样式"},{"key":"pred_line","label":"预测线"},
+              {"key":"history","label":"历史判断"},{"key":"add_whale","label":"添加巨鲸"},
+              {"key":"symbols","label":"标的管理"}],
+    "position":[{"key":"chart_style","label":"图线样式"},{"key":"reset_sim","label":"重置模拟盘"},
+                {"key":"export","label":"导出成交"}],
+    "news":[{"key":"sources","label":"来源管理"},{"key":"important","label":"只看重要"},
+            {"key":"mark_read","label":"标记已读"}],
+}

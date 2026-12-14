@@ -111,5 +111,6 @@ def test_risk_panel_includes_broker_separate_section(monkeypatch, tmp_path):
 
 
 def test_frontend_broker_section():
-    assert "券商模拟盘（只读同步）" in ds.PAGE
-    assert "rk.broker" in ds.PAGE
+    # 第九版 impl 整页：券商只读同步段已随旧页面移除（后端 /api/risk broker 段保留，见上方端点用例）
+    assert 'id="p-market"' in ds.PAGE and "289" not in ds.PAGE
+    assert "renderRisk" not in ds.PAGE

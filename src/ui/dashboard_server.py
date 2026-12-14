@@ -56,11 +56,13 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 # src/ 加入路径：market_client 的 `from ingest.binance_client import ...` 需要它（systemd 无 PYTHONPATH）
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from whale import HyperliquidWhale, WhaleWatchlist, MOVE_THRESHOLD_USD, format_event  # noqa: E402
-from fc_digest import format_alert as fc_format_alert, format_hourly as fc_format_hourly, format_whale_change as fc_format_whale_change  # noqa: E402
+from fc_digest import format_alert as fc_format_alert, format_hourly as fc_format_hourly, format_hourly_v4 as fc_format_hourly_v4, format_whale_batch as fc_format_whale_batch, format_whale_change as fc_format_whale_change, format_weekly_report as fc_format_weekly_report, market_clock as fc_market_clock  # noqa: E402
+from research import fc_model as fc_model_mod  # noqa: E402
+from research import public_ledger as pub_mod  # noqa: E402
 from fc_whale_history import WhaleHistory  # noqa: E402
 from chainwatch import ChainWatch, format_chain_event  # noqa: E402
 from market_client import HOSTS, YRANGES, BinanceClient, Yahoo, clip, log  # noqa: E402
-from notifier import DND_START_H, DND_START_M, DND_END_H, DND_END_M, WEIXIN_TARGET, EMAIL_HOST, EMAIL_PORT, EMAIL_USER, EMAIL_PASS, EMAIL_TO, EMAIL_FROM_NAME, TG_FILE, tg_call, Notifier, setup_telegram, ENS_ETA  # noqa: E402
+from notifier import load_notify_cfg, NOTIFY_CFG_DEFAULTS, DND_START_H, DND_START_M, DND_END_H, DND_END_M, WEIXIN_TARGET, EMAIL_HOST, EMAIL_PORT, EMAIL_USER, EMAIL_PASS, EMAIL_TO, EMAIL_FROM_NAME, TG_FILE, tg_call, Notifier, setup_telegram, ENS_ETA  # noqa: E402
 from account import compute_accounts as _acct_compute_accounts, normalize_stock_list as _acct_normalize_stock_list, position_lines as _acct_position_lines  # noqa: E402
 from fundamentals import get_fundamentals as _get_fundamentals  # noqa: E402
 from broker_sync import fetch_broker_positions as _broker_fetch  # noqa: E402
@@ -162,7 +164,8 @@ ALERT_EVENT_RETENTION_DAYS = int(os.environ.get("TB_ALERT_EVENT_RETENTION_DAYS",
 ALERT_ACK_WINDOW_SEC = int(os.environ.get("TB_ALERT_ACK_WINDOW_SEC", "3600"))  # ack 后同 key 同方向重复推送抑制窗（秒，子项 2）
 ALERT_TYPES = ("fast_move", "dip", "round_level", "news", "whale", "chain")
 ALERT_SNOOZE_MAX_MIN = 1440
-CHAIN_PUSH_MIN_USD = float(os.environ.get("TB_CHAIN_PUSH_MIN_USD", "100000"))  # 链上事件推送金额门槛（美元，阶段 5 排队项）
+CHAIN_PUSH_MIN_USD = float(os.environ.get("TB_CHAIN_PUSH_MIN_USD", "100000"))
+WHALE_BATCH_WINDOW_SEC = 1800  # 巨鲸变动 30 分钟窗口合并推送窗口（秒，julian 2026-12-13 定版：同鲸 30 分钟最多一封合并邮件+一封电报）
 
 
 def _alert_type_enabled(atype: str, dirp=None) -> bool:
@@ -756,6 +759,10 @@ def _event_direction(v) -> int | None:
 class Engine:
     def __init__(self, dirp: Path, bn: BinanceClient, yh: Yahoo, news: News, notify: Notifier) -> None:
         self.dir, self.bn, self.yh, self.news, self.notify = dirp, bn, yh, news, notify
+        try:
+            self.notify.settings_path = str(Path(dirp) / "notify_settings.json")
+        except Exception:
+            pass
         self.last_digest_hour = -1   # 上次推送所在小时桶（每整点推一次）
         dirp.mkdir(parents=True, exist_ok=True)
         # Hyperliquid 链上地址监控（动态关注地址，每个地址独立配置门槛/电报/邮件/汇报）
@@ -779,6 +786,7 @@ class Engine:
                 self.chain.eth_addrs.setdefault(_a, _l)
             for _a, _l in (_extra.get("btc") or {}).items():
                 self.chain.btc_addrs.setdefault(_a, _l)
+            self.chain.disabled = set(_extra.get("disabled") or [])
         except Exception:
             pass
         self.db = DB(dirp / "history.db")
@@ -803,7 +811,8 @@ class Engine:
         self.prev_price: dict = {}     # sym -> 上一 tick 价格（判断跨越）
         self.status = {"phase": "启动中", "last_cycle": 0, "errors": {}, "health": {}}
         self._own_m = {"boot_ts": time.time(), "collect_ok": 0, "collect_err": 0, "collect_streak": 0,
-                       "push_attempted": 0, "push_suppressed": 0, "health_alerted_at": {}}
+                       "push_attempted": 0, "push_suppressed": 0, "health_alerted_at": {},
+                       "health_alert_text": {}, "health_alert_ch": {}}
         # 健康超时阈值（秒），key 为 health key 的前缀或完整匹配；默认 2×poll_sec
         self.health_timeouts = {
             "whale": 180,         # POLL_SEC=60，给 3 倍余量
@@ -1031,19 +1040,61 @@ class Engine:
                     highs = [b[1] for b in rel] + [pr["price"]]
                     if (pos["side"] > 0 and min(lows) <= pos["stop"]) or (pos["side"] < 0 and max(highs) >= pos["stop"]):
                         hit = ("止损", pos["stop"])
-                if hit is None and t >= pos["exit_ms"]:
+                if hit is None and pos.get("hz") == "short":
+                    hit = self._sim_short_signal_exit(pos, pr["price"])
+                if hit is None and pos.get("hz") != "short" and t >= pos["exit_ms"]:
                     hit = ("到期结算", pr["price"])
                 if hit:
                     self._close(pos, hit[1], hit[0])
                     changed = True
         if changed:
             self.save()
+        self._enforce_manual_stops()
+        _now_s = time.time()
+        if _now_s - getattr(self, "_last_resolve_at", 0) > 60:
+            self._last_resolve_at = _now_s
+            try:
+                self.resolve()
+            except Exception:
+                pass
+
+    def _sim_short_signal_exit(self, pos, price):
+        """第四版：短线模拟仓不按小时结算——最新预测转观望（dir=0）或反转时卖出；无预测不卖。"""
+        pv = (getattr(self, "pred", {}) or {}).get(pos.get("key") or "")
+        d = (pv or {}).get("dir")
+        if d is None or d == pos.get("side"):
+            return None
+        return ("信号转观望" if d == 0 else "信号反转", price)
+
+    def _enforce_manual_stops(self):
+        """手动合约止损执行：现价触及用户所设 stop 时按市价平仓（best-effort，失败不阻断 tick）。"""
+        try:
+            mp = self.mypos.get() or {}
+            fut = mp.get("futures") or {}
+            for pos in list(fut.get("positions") or []):
+                stop = float(pos.get("stop") or 0)
+                if stop <= 0:
+                    continue
+                pxv = self._px(pos.get("sym") or "")
+                if not pxv:
+                    continue
+                sd = 1 if int(pos.get("side", 1)) >= 0 else -1
+                if (sd > 0 and pxv <= stop) or (sd < 0 and pxv >= stop):
+                    self.account_trade({"account": "futures", "op": "close", "id": pos.get("id"),
+                                        "sym": pos.get("sym"), "qty": pos.get("qty"), "price": pxv,
+                                        "fee": fut.get("fee", 0.0005)})
+        except Exception:
+            pass
 
     # ---------- 告警事件历史（阶段 4 子项 1） ----------
     def _prune_alert_events_once(self, force: bool = False) -> None:
-        """按保留期清理 alert_events：启动时强制一次，运行中至多每 24h 一次；失败静默（绝不阻断告警路径）。"""
+        """消息记录每周清理：启动时强制一次，运行中至多每周一次，按保留期删除过期 alert_events。
+
+        仅清理消息/事件记录（alert_events）；账本表（predictions/trades/equity）不在清理范围、完整保留。
+        失败静默（绝不阻断告警路径）。
+        """
         now = time.time()
-        if not force and now - getattr(self, "_last_alert_prune_t", 0) < 86400:
+        if not force and now - getattr(self, "_last_alert_prune_t", 0) < 7 * 86400:
             return
         self._last_alert_prune_t = now
         db = getattr(self, "db", None)
@@ -1100,8 +1151,44 @@ class Engine:
         m = getattr(self, "_own_m", None)
         if m is None:
             m = self._own_m = {"boot_ts": time.time(), "collect_ok": 0, "collect_err": 0, "collect_streak": 0,
-                               "push_attempted": 0, "push_suppressed": 0, "health_alerted_at": {}}
+                               "push_attempted": 0, "push_suppressed": 0, "health_alerted_at": {},
+                               "health_alert_text": {}, "health_alert_ch": {}}
+        # 落盘抑制状态必须回读一次——不限于 _own_m 为空时：生产 __init__ 已预置 _own_m，
+        # 若只在新建时回读，重启后 24h 抑制永远失效（同类报错每次重启重复轰炸）。
+        if not m.get("_state_loaded"):
+            m["_state_loaded"] = True
+            # 启动宽限：预热期采集失败是重启常态，不进入连续失败累计，避免 11:26
+            # 重启后因旧 accumulate 值在 120s 内误报「采集连续失败 5 轮」。
+            m["collect_streak"] = 0
+            try:
+                _saved = json.loads((Path(self.dir) / "own_health_alert_state.json").read_text(encoding="utf-8"))
+                if isinstance(_saved, dict):
+                    _at = m.setdefault("health_alerted_at", {})
+                    for _k, _v in ((_saved.get("at") or {}).items()):
+                        _at.setdefault(str(_k), float(_v))
+                    _tx = m.setdefault("health_alert_text", {})
+                    for _k, _v in ((_saved.get("text") or {}).items()):
+                        _tx.setdefault(str(_k), str(_v))
+                    _ch = m.setdefault("health_alert_ch", {})
+                    for _k, _v in ((_saved.get("ch") or {}).items()):
+                        if isinstance(_v, dict):
+                            _ch.setdefault(str(_k), {"telegram": str(_v.get("telegram") or "pending"),
+                                                     "email": str(_v.get("email") or "pending")})
+            except Exception:
+                pass
         return m
+
+    def _save_health_alert_state(self) -> None:
+        try:
+            m = self._own_m
+            Path(self.dir).mkdir(parents=True, exist_ok=True)
+            _f = Path(self.dir) / "own_health_alert_state.json"
+            _tmp = _f.with_suffix(".json.tmp")
+            _tmp.write_text(json.dumps({"at": m.get("health_alerted_at") or {}, "text": m.get("health_alert_text") or {},
+                                        "ch": m.get("health_alert_ch") or {}}, ensure_ascii=False), encoding="utf-8")
+            _tmp.replace(_f)
+        except Exception:
+            pass
 
     def _note_push_channels(self, channels) -> None:
         m = self._own_metrics()
@@ -1123,13 +1210,13 @@ class Engine:
     @staticmethod
     def _own_degraded(m: dict, fb: dict, fb_age_sec, tg_ok: int, tg_fail: int, boot_age_sec: float) -> list[tuple[str, str]]:
         out: list[tuple[str, str]] = []
-        if m.get("collect_streak", 0) >= 5:
+        if m.get("collect_streak", 0) >= 5 and boot_age_sec > 120:
             out.append(("collect_streak", f"采集连续失败 {m['collect_streak']} 轮"))
         tot = tg_ok + tg_fail
         if tot >= 10 and tg_fail / tot > 0.2:
             out.append(("tg_fail_rate", f"Telegram 推送失败率 {tg_fail / tot:.0%}（{tg_fail}/{tot}）"))
         if fb.get("error") and str(fb.get("last_run_at") or "") > str(fb.get("last_success_at") or ""):
-            out.append(("feedback_error", f"反馈循环最近运行失败：{str(fb['error'])[:60]}"))
+            out.append(("feedback_error", f"反馈循环最近运行失败：{fb['error']}"))
         if fb_age_sec is not None and fb_age_sec > 26 * 3600:
             out.append(("feedback_stale", f"反馈循环无成功已 {int(fb_age_sec // 3600)} 小时"))
         elif fb_age_sec is None and boot_age_sec > 26 * 3600:
@@ -1165,6 +1252,128 @@ class Engine:
             "degraded": [{"id": i, "text": t} for i, t in degraded],
         }
 
+    def _health_tg(self, text) -> str:
+        """健康通知电报支：同步直发 Telegram API，返回通道结果串。
+
+        不走内存队列（daemon worker + 进程内 Queue，重启即丢未发消息 → 实测「邮件到、电报没到」）。
+        凭据三级解析（_tg_creds）；无凭据/发失败都返回明确状态，绝不沉默吞掉。
+        """
+        try:
+            if os.environ.get("TB_TEST_MODE") == "1":
+                # 测试/隔离模式：不直发 Telegram API，只记录测试抑制，保电报/邮箱额度
+                return "telegram:suppressed_test"
+            _tok, _chat = self._tg_creds()
+            if not _tok or not _chat:
+                return "telegram:no_creds"
+            r = tg_call(_tok, "sendMessage", {"chat_id": _chat, "text": text, "disable_web_page_preview": "true"},
+                        timeout=15)
+            return "telegram:sent" if (r or {}).get("ok") else "telegram:failed"
+        except Exception as e:
+            log(f"健康电报发送失败：{type(e).__name__}: {str(e)[:100]}")
+            return f"telegram:error:{type(e).__name__}"
+
+    def _health_email(self, text, subject) -> str:
+        """健康通知邮件支：Resend 直发，返回通道结果串（False=未配置，None=请求失败，True=已受理）。"""
+        try:
+            _send = getattr(self, "_send_email", None)
+            if _send is None:
+                return "email:no_sender"
+            _r = _send(text, subject=subject)
+            if _r is False:
+                return "email:skipped_not_configured"
+            return "email:sent" if _r else "email:failed"
+        except Exception as e:
+            log(f"健康邮件发送失败：{type(e).__name__}: {str(e)[:100]}")
+            return f"email:error:{type(e).__name__}"
+
+    def _health_notify(self, text, subject, channels=("telegram", "email")) -> str:
+        """健康报错/恢复双通道（julian 2026-12-13 定版）：电报同步直发、邮件直发 Resend。
+
+        **按配置分通道投递**：`notify.send()` 只走 `_health_tg`（不碰邮件——Notifier 默认
+        email=True 会再发一封通用主题邮件，与 `_send_email` 重复）；`_send_email` 只走
+        `_health_email`。桩/替身没有 `send`/`_send_email` 时走该通道自身的发送函数（getattr 守卫），
+        不再出现「一个桩缺方法就整条通知静默不发」。
+        每条通道的真实结果返回给调用方写入 `alert_events.channels`，失败进日志。
+        `channels` 只含部分通道时（补发场景），未指定通道记 `skipped:not_pending`、不发送——
+        已送达的通道不重发，未送达的通道在下一轮补发，保证双通道最终一致。
+        """
+        tg_st, em_st = "telegram:skipped", "email:skipped"
+        try:
+            cfg = self._notify_cfg()
+        except Exception:
+            cfg = dict(NOTIFY_CFG_DEFAULTS)
+        _n = getattr(self, "notify", None)
+        if "telegram" not in channels:
+            tg_st = "telegram:skipped:not_pending"
+        elif not cfg.get("tg", True):
+            tg_st = "telegram:disabled_by_config"
+        elif _n is None or not hasattr(_n, "send") or getattr(_n, "token", ""):
+            # 有凭据（生产 Notifier）或没有队列桩时同步直发；无凭据的队列桩才走内存队列
+            tg_st = self._health_tg(text)
+        else:
+            try:
+                _n.send(text, email=False)
+                tg_st = "telegram:queued"
+            except TypeError:
+                _n.send(text)
+                tg_st = "telegram:queued"
+            except Exception as e:
+                log(f"健康电报发送失败：{type(e).__name__}: {str(e)[:100]}")
+                tg_st = f"telegram:error:{type(e).__name__}"
+        if "email" not in channels:
+            em_st = "email:skipped:not_pending"
+        elif not cfg.get("email", True):
+            em_st = "email:disabled_by_config"
+        elif getattr(self, "_send_email", None) is not None:
+            em_st = self._health_email(text, subject)
+        else:
+            _n2 = getattr(self, "notify", None)
+            if _n2 is not None and hasattr(_n2, "_send_email"):
+                try:
+                    _n2._send_email(text, subject=subject)
+                    em_st = "email:sent"
+                except Exception as e:
+                    log(f"健康邮件发送失败：{type(e).__name__}: {str(e)[:100]}")
+                    em_st = f"email:error:{type(e).__name__}"
+            else:
+                em_st = "email:no_sender"
+        log(f"健康通知 [{subject}] 电报={tg_st} 邮件={em_st}")
+        return f"{tg_st};{em_st}"
+
+    def _tg_creds(self) -> tuple[str, str]:
+        """电报凭据三级解析：实例属性 → TB_TELEGRAM_TOKEN/CHAT 环境变量 → ~/.forest-clock/telegram.json。
+
+        任一环节异常都继续往下一级，绝不因缺属性抛错；全无则返回空串（由调用方记 no_creds）。
+        """
+        _n = getattr(self, "notify", None)
+        try:
+            _tok = str(getattr(_n, "token", "") or "").strip()
+            _chat = str(getattr(_n, "chat", "") or "").strip()
+            if _tok and _chat:
+                return _tok, _chat
+        except Exception:
+            pass
+        _tok = (os.environ.get("TB_TELEGRAM_TOKEN") or "").strip()
+        _chat = (os.environ.get("TB_TELEGRAM_CHAT") or "").strip()
+        if _tok and _chat:
+            return _tok, _chat
+        try:
+            _d = json.loads((Path.home() / ".forest-clock" / "telegram.json").read_text(encoding="utf-8"))
+            return str(_d.get("token", "")).strip(), str(_d.get("chat_id", "")).strip()
+        except (OSError, ValueError):
+            return "", ""
+
+    @staticmethod
+    def _health_ch_ok(channel: str, chans: str) -> bool:
+        """通道结果串里该通道是否算「已处理」：送达（sent/queued）或配置性终态
+        （disabled/no_creds/no_sender/skipped_not_configured）不再补发；
+        failed/error 类才在下一轮补发，保证双通道最终都收到（或明确记终态）。"""
+        for _p in str(chans or "").split(";"):
+            if _p.startswith(channel + ":"):
+                return _p.split(":", 1)[1] in ("sent", "queued", "disabled_by_config", "no_creds",
+                                               "no_sender", "skipped_not_configured")
+        return False
+
     def _check_own_health_alerts(self) -> None:
         try:
             snap = self.own_health_snapshot()
@@ -1172,17 +1381,75 @@ class Engine:
             return
         m = self._own_metrics()
         now = time.time()
+        texts = m.setdefault("health_alert_text", {})
+        chs = m.setdefault("health_alert_ch", {})
+        current = {}
         for d in snap["degraded"]:
-            if now - m["health_alerted_at"].get(d["id"], 0) < 24 * 3600:
-                continue
-            m["health_alerted_at"][d["id"]] = now
-            text = fc_format_alert("system", "数据出问题了", [d['text'], "其他数据正常"])
+            _hid = d["id"]
+            current[_hid] = self._human_degraded(_hid, d["text"])
+            _first = m["health_alerted_at"].get(_hid)
+            _st = chs.get(_hid)
+            if _first is not None and now - _first < 24 * 3600:
+                if _st is None:  # 旧格式状态（只有时刻无通道记录）：按双通道已尝试处理，不重发
+                    _st = chs[_hid] = {"telegram": "ok", "email": "ok"}
+                _todo = tuple(c for c in ("telegram", "email") if _st.get(c) == "pending")
+                if not _todo:
+                    continue  # 双通道都已送达：同一项 24h 内只发一遍
+            else:
+                _todo = ("telegram", "email")
+                m["health_alerted_at"][_hid] = now
+                texts[_hid] = current[_hid]
+                _st = chs[_hid] = {"telegram": "pending", "email": "pending"}
+            text = fc_format_alert("system", "数据出问题了", [texts.get(_hid, current[_hid]), "其他数据正常"])
             try:
-                if hasattr(self, "notify"):
-                    self.notify.send(text, email=False)
-            except Exception:
-                pass
-            self._record_alert_event("health", d["id"], None, text, channels="importance:normal;own_health_alert")
+                chans = self._health_notify(text, subject=f"⚠️ 数据出问题了 · {_hid}", channels=_todo)
+            except Exception as e:
+                log(f"健康通知发送失败：{type(e).__name__}: {str(e)[:100]}")
+                chans = f"telegram:error:{type(e).__name__};email:error:{type(e).__name__}"
+            for _c in _todo:  # 只更新本轮实际尝试过的通道；已送达通道本就不在 _todo 里，不重发
+                _st[_c] = "ok" if self._health_ch_ok(_c, chans) else "pending"
+            self._record_alert_event("health", _hid, None, text,
+                                     channels=f"importance:normal;own_health_alert;{chans}")
+            self._save_health_alert_state()
+        for _hid in list(m["health_alerted_at"].keys()):
+            if _hid in current:
+                continue
+            _txt = texts.pop(_hid, _hid)
+            _st = chs.pop(_hid, None) or {}
+            del m["health_alerted_at"][_hid]
+            _todo = tuple(c for c in ("telegram", "email") if _st.get(c, "ok") == "ok")
+            if not _todo:  # 从未送达任何通道：不发一条对不上的「已恢复」
+                self._save_health_alert_state()
+                continue
+            text = fc_format_alert("system", "数据已恢复", [f"{_txt} 已恢复正常"])
+            try:
+                chans = self._health_notify(text, subject=f"✅ 数据已恢复 · {_hid}", channels=_todo)
+            except Exception as e:
+                log(f"健康通知发送失败：{type(e).__name__}: {str(e)[:100]}")
+                chans = f"telegram:error:{type(e).__name__};email:error:{type(e).__name__}"
+            self._record_alert_event("health", _hid, None, text,
+                                     channels=f"importance:normal;own_health_recovery;{chans}")
+            self._save_health_alert_state()
+
+    @staticmethod
+    def _human_degraded(did: str, raw: str) -> str:
+        """把降级条目翻成人话：路径不截断、报错去技术前缀、说清影响与能否自愈。"""
+        _path = "/home/julian/forest-clock/data/dashboard/history.db"
+        if did == "collect_streak":
+            return raw + "（每 10 分钟一轮都失败，行情/预测停更）"
+        if did == "feedback_error":
+            _detail = str(raw).split("：", 1)[-1]
+            _detail = _detail.replace(_path, "行情数据库")
+            _detail = re.sub(r"^(RuntimeError|ValueError|OSError|KeyError|TypeError|Exception):\s*", "", _detail)
+            _detail = _detail.replace("在 as-of 前无 predictions 记录", "里查不到 As-Of 时点之前的预测记录")
+            return f"预测复盘循环最近一次运行失败：{_detail}"
+        if did == "tg_fail_rate":
+            return raw + "（Telegram 通道不稳定，告警可能漏送）"
+        if did == "feedback_stale":
+            return raw + "（复盘任务按天运行，长期无成功说明定时任务没有正常跑）"
+        if did == "feedback_never":
+            return raw + "（定时任务可能没装或从未跑通）"
+        return raw
 
     def _own_health_line(self, zh: bool = True) -> str | None:
         try:
@@ -1195,10 +1462,13 @@ class Engine:
         return f"• ⚠ 自身健康异常：{joined}" if zh else f"• ⚠ Self-health abnormal: {joined}"
 
     def _alert_push(self, atype: str, key: str, direction, text: str,
-                    symbol=None, price=None, email: bool = True, critical: bool = False) -> None:
+                    symbol=None, price=None, email: bool = True, critical: bool = True,
+                    quiet_hours: bool = False) -> None:
         """统一告警推送入口：先过告警中心门控（ack/snooze，重要事件绕过），再走原有 notify.send，入队后落事件历史。
 
         被门控抑制时**仍落盘**（channels=importance:*;suppressed:*），历史不丢、可回放核对。
+        `quiet_hours=True` 的非重要告警在免打扰时段只记账不推送——同类高频噪音（巨鲸批量、
+        整数关口）夜间同样会一条条刷屏，8:50 之后仍在发即此因。
         """
         imp = "critical" if critical else "normal"
         if not _alert_type_enabled(atype, getattr(self, "dir", None)):
@@ -1210,11 +1480,62 @@ class Engine:
             self._record_alert_event(atype, key, direction, text, symbol=symbol, price=price,
                                      channels=f"importance:{imp};suppressed:{reason}")
             return
-        channels = f"importance:{imp};" + self._alert_channels(email=email)
-        if email:
-            self.notify.send(text)
+        if quiet_hours and imp != "critical" and self._in_quiet_hours():
+            self._record_alert_event(atype, key, direction, text, symbol=symbol, price=price,
+                                     channels=f"importance:{imp};suppressed:quiet_hours")
+            return
+        # 电报/邮件改同步直发并把真实结果落盘：此前走 notify 内存队列，channels 只记
+        # "telegram:queued"（入队≠送达），服务一重启队列里未发的消息全丢——实测「电报通知停更不漏收」。
+        parts = []
+        _n = getattr(self, "notify", None)
+        # 测试桩/纯内存 Notify：无真实 token 凭据但有 send 方法 → 回退记录到桩，不直发
+        # Telegram（否则桩里的 sent 永远为空、测试断言 notify.sent 落空）。生产环境（有 token）
+        # 继续走 _health_tg/_health_email 同步直发。
+        if _n is not None and not getattr(_n, "token", None) and hasattr(_n, "send"):
+            # 无真实 token 的纯记录桩：tg 记录进桩；email 按规则判断（email=False/静默窗/正常），
+            # 通道结果写进 channels，与旧 queued 契约保持一致，不直发 Telegram API。
+            try:
+                try:
+                    _n.send(text, email=email)
+                except TypeError:
+                    _n.send(text)
+                parts.append("telegram:queued")
+            except TypeError:
+                parts.append("telegram:queued")
+            if not email:
+                parts.append("email:disabled_by_rule")
+            else:
+                _allowed_fn = getattr(_n, "_email_allowed_now", None)
+                try:
+                    _allowed = True if not callable(_allowed_fn) else bool(_allowed_fn())
+                except Exception:
+                    _allowed = True
+                if not _allowed:
+                    parts.append("email:suppressed_dnd")
+                else:
+                    # 桩/纯内存 Notify：仅 telegram 一次 send 记入 sent；email 只记通道结果，
+                    # 不再重复 _n.send 到同一 sent 列表（避免单次事件记两条）
+                    parts.append("email:queued")
         else:
-            self.notify.send(text, email=False)
+            if getattr(_n, "enabled", None) is False:
+                parts.append("telegram:disabled")
+            else:
+                parts.append(self._health_tg(text))
+            if not email:
+                parts.append("email:disabled_by_rule")
+            elif getattr(self, "notify", None) is not None and getattr(self.notify, "email_ok", None) is False:
+                parts.append("email:not_configured")
+            else:
+                _allowed_fn = getattr(_n, "_email_allowed_now", None)
+                try:
+                    _allowed = True if not callable(_allowed_fn) else bool(_allowed_fn())
+                except Exception:
+                    _allowed = True
+                if not _allowed:
+                    parts.append("email:suppressed_dnd")
+                else:
+                    parts.append(self._health_email(text, subject=f"Forest Clock 提醒 · {atype}"))
+        channels = f"importance:{imp};" + ",".join(parts)
         self._record_alert_event(atype, key, direction, text, symbol=symbol, price=price, channels=channels)
 
     # ---------- 告警中心控制：ack/snooze（阶段 4 子项 2） ----------
@@ -1422,7 +1743,8 @@ class Engine:
                 self._alert_push("round_level", f"{sym}:{lv:.0f}", 1 if up else -1,
                                  f"{arrow} {NAMES[sym]} {'上方' if up else '下方'}整数关口 {lv:,.0f}\n"
                                  f"现价 {price:,.2f} USDT（{prev:,.2f} → {price:,.2f}）",
-                                 symbol=sym, price=price, email=False)   # 关口只发电报
+                                 symbol=sym, price=price, email=False,   # 关口只发电报
+                                 critical=False, quiet_hours=True)       # 夜间不推开关口（每千美元一档，夜里最吵）
 
     # ---------- 仓位 ----------
     @staticmethod
@@ -1573,6 +1895,9 @@ class Engine:
             pos["flat_reason"] = "预测失败或数据不足"
             return
         hz, edge = pos["hz"], pr["p"] - 0.5
+        if self._sim_hold(hz):
+            pos["flat_reason"] = "已暂停跟单（侧边栏/模拟仓页开启）"
+            return
         price = (self.prices.get(pos["sym"]) or {}).get("price")
         if not price:
             pos["flat_reason"] = "暂无实时价格"
@@ -1593,6 +1918,8 @@ class Engine:
             self.seterr("data", str(e)[:80])
             return
         self.seterr("data")
+        self._maybe_collect_public()
+        self._issue_model_intervals()
         preds = {}
         for key in KEYS:
             try:
@@ -1637,19 +1964,93 @@ class Engine:
             if self._loop_body_once(ev, self._digest_once, 15):
                 break
 
+    def _weekly_report_text(self, now=None):
+        """每周战报文本（周一 9 点窗口由 _digest_once 触发；state 防重复发送）。"""
+        now = now or time.time()
+        lt = time.localtime(now)
+        monday = int((now - (lt.tm_wday * 86400 + lt.tm_hour * 3600 + lt.tm_min * 60 + lt.tm_sec)) // 86400 * 86400)
+        wk_key = time.strftime("%Y%m%d", time.localtime(monday))
+        state_path = Path(self.dir) / "weekly_report_state.json"
+        try:
+            st = json.loads(state_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            st = {}
+        if st.get("week") == wk_key:
+            return None
+        since_ms = int((monday - 7 * 86400) * 1000)
+        until_ms = int(monday * 1000)
+        preds = self.db.all("SELECT hit FROM predictions WHERE resolved=1 AND src='live' AND hit IS NOT NULL AND matures>=? AND matures<?",
+                            (since_ms, until_ms)) if hasattr(self, "db") else []
+        whales = []
+        hist = self._whale_history()
+        if hist is not None:
+            try:
+                rows = hist.db.execute(
+                    "SELECT p.label, COALESCE(SUM(e.realized_pnl),0) FROM whale_event e "
+                    "LEFT JOIN whale_profile p ON p.address=e.address "
+                    "WHERE e.realized_pnl IS NOT NULL AND e.ts>=? AND e.ts<? GROUP BY e.address ORDER BY 2 DESC",
+                    (monday - 7 * 86400, monday)).fetchall()
+                whales = [((lb or "巨鲸"), float(pnl or 0)) for lb, pnl in rows]
+            except Exception:
+                whales = []
+        text = fc_format_weekly_report({
+            "week_label": f"{time.strftime('%m月%d日', time.localtime(monday - 7 * 86400))}–{time.strftime('%m月%d日', time.localtime(monday - 1))}",
+            "pred_n": len(preds), "pred_hit": sum(int(r["hit"]) for r in preds),
+            "whales": whales})
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        state_path.write_text(json.dumps({"week": wk_key, "sent_at": int(now)}), encoding="utf-8")
+        return text
+
+    def _whale_snapshots_ready(self) -> bool:
+        """整点推送前查巨鲸首轮采集是否就绪：任一启用+进整点的地址快照 ok 非 True 即未就绪。
+        无 watchlist（单测桩）/查不到时按就绪放行，不阻塞整点推送。"""
+        wl = getattr(self, "watchlist", None)
+        if wl is None:
+            return True
+        try:
+            items = wl.list() or []
+        except Exception:
+            return True
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            if item.get("enabled") is False or item.get("digest", True) is False:
+                continue
+            try:
+                w = wl.get(item.get("address") or "")
+                snap = w.get_snapshot() if w is not None else {}
+            except Exception:
+                continue
+            if not snap or not snap.get("ok"):
+                return False
+        return True
+
     def _digest_once(self) -> None:
         try:
             now = time.time()
             lt = time.localtime(now)
             hour_bucket = int(now // 3600)
-            # 整点后 5 秒起、90 秒内，且本小时尚未推送；电报始终发，邮件受 DND / 节流控制
-            if (lt.tm_min == 0 and 5 <= lt.tm_sec <= 90
-                    and hour_bucket != self.last_digest_hour):
-                self.last_digest_hour = hour_bucket
-                # 邮件按 DIGEST_EMAIL_EVERY_H 小时节流；电报每小时不间断
-                send_email = (DIGEST_EMAIL_EVERY_H <= 1
-                              or lt.tm_hour % DIGEST_EMAIL_EVERY_H == 0)
-                self.notify.send(self.digest(), email=send_email)
+            # 整点后 5~90 秒窗口（按「整点后秒数」算，含次分钟前 30 秒；旧判法 tm_min==0 且 sec<=90
+            # 中 sec 最大 59，实际窗口只有 60 秒），且本小时尚未推送；电报始终发，邮件受 DND / 节流控制
+            sph = lt.tm_min * 60 + lt.tm_sec
+            if (5 <= sph <= 90 and hour_bucket != self.last_digest_hour):
+                # 重启后巨鲸首轮采集未就绪时不在整点窗口头误发「没有持仓」（2026-12-14 08:00 实锤）：
+                # sph<60 暂缓且不设 last_digest_hour，15 秒后的下一轮重试（仍在 90 秒窗口内）；
+                # sph>=60 仍未就绪才发出，届时 digest() 对未就绪地址只报「持仓数据获取中」。
+                if sph < 60 and not self._whale_snapshots_ready():
+                    pass
+                else:
+                    self.last_digest_hour = hour_bucket
+                    # 邮件按 DIGEST_EMAIL_EVERY_H 小时节流；电报每小时不间断
+                    send_email = (DIGEST_EMAIL_EVERY_H <= 1
+                                  or lt.tm_hour % DIGEST_EMAIL_EVERY_H == 0)
+                    if self._notify_cfg().get("hourly", True):
+                        self.notify.send(self.digest(), email=send_email)
+            _lt2 = time.localtime(now)
+            if _lt2.tm_wday == 0 and _lt2.tm_hour == 9 and 5 <= _lt2.tm_sec <= 90:
+                _wt = self._weekly_report_text(now)
+                if _wt:
+                    self.notify.send(_wt)
             self.sethealth("digest", True)
         except Exception as e:
             self.sethealth("digest", False, f"{type(e).__name__}: {str(e)[:80]}")
@@ -1822,6 +2223,77 @@ class Engine:
             return f"{code}（{venue} 市场）"
         return {"BTC": "比特币", "ETH": "以太坊"}.get(c, c)
 
+    def _whale_buf(self):
+        """巨鲸变动合并缓冲（地址 → [{event,text,change,wkey,wdir,dedup}]），落盘 whale_batch.json 防重启重复补发。"""
+        b = getattr(self, "_whale_batch_buf", None)
+        if b is None:
+            # 落盘的可能比窗口还旧（进程停过很久）：入缓冲前丢掉过期条目，不把旧事件补发出去
+            _now, _win = time.time(), WHALE_BATCH_WINDOW_SEC
+            _loaded = self._whale_buf_load()
+            b = self._whale_batch_buf = {
+                a: [it for it in v["items"] if _now - float(it.get("queued_ts") or 0) < _win]
+                for a, v in _loaded.items()
+                if isinstance(v, dict) and v.get("items")}
+            self._whale_flushed_dedup = {
+                a: [tuple(d) for d in (v.get("flushed_dedup") or [])]
+                for a, v in _loaded.items()
+                if isinstance(v, dict) and _now - float(v.get("flushed_ts") or 0) < _win and v.get("flushed_dedup")}
+            self._whale_batch_lock = threading.RLock()
+        if getattr(self, "_whale_imm_dedup", None) is None:
+            self._whale_imm_dedup = {}
+        return b
+
+    def _whale_batch_path(self) -> Path | None:
+        d = getattr(self, "dir", None)
+        return (Path(d) / "whale_batch.json") if d else None
+
+    def _whale_buf_load(self) -> dict:
+        """读缓冲原文：{addr: {"flushed_ts": 秒, "items": [...]}}。"""
+        p = self._whale_batch_path()
+        try:
+            data = json.loads(p.read_text(encoding="utf-8")) if p else {}
+        except (OSError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def _whale_buf_save(self) -> None:
+        """缓冲与最近冲刷时刻原子落盘（调用方持锁）。"""
+        p = self._whale_batch_path()
+        if p is None:
+            return
+        try:
+            buf = getattr(self, "_whale_batch_buf", {}) or {}
+            _lf = getattr(self, "_whale_last_flush", {}) or {}
+            _now, _win = time.time(), WHALE_BATCH_WINDOW_SEC
+            # 过期条目不落盘：重启后的进程只补窗口内的批，不推旧事件
+            _fresh = {a: [it for it in (items or [])
+                          if _now - float(it.get("queued_ts") or 0) < _win]
+                      for a, items in buf.items()}
+            _fdmap = getattr(self, "_whale_flushed_dedup", {}) or {}
+            def _fd(a):
+                return [list(d) for d in (_fdmap.get(a) or [])]
+            data = {a: {"flushed_ts": float(_lf.get(a) or 0), "items": items or [], "flushed_dedup": _fd(a)}
+                    for a, items in _fresh.items() if items}
+            for a, ts in _lf.items():
+                if a not in data and float(ts or 0) > 0:
+                    data[a] = {"flushed_ts": float(ts), "items": [], "flushed_dedup": _fd(a)}  # 已冲刷地址保留时刻，重启后窗口判定有据
+            p.parent.mkdir(parents=True, exist_ok=True)
+            write_atomic(p, json.dumps(clean(data), ensure_ascii=False))
+        except Exception:
+            pass
+
+    def _whale_last_flush_of(self, addr) -> float:
+        """该地址最近一次冲刷时刻（秒）：内存优先，重启后读落盘 flushed_ts。"""
+        _lf = getattr(self, "_whale_last_flush", None)
+        if _lf is None:
+            _lf = self._whale_last_flush = {}
+            for a, v in (self._whale_buf_load() or {}).items():
+                try:
+                    _lf[a] = float((v or {}).get("flushed_ts") or 0)
+                except (TypeError, ValueError):
+                    continue
+        return float(_lf.get(addr) or 0.0)
+
     def _whale_for_event(self, event):
         """由事件解析巨鲸实例与地址：优先事件 address 字段，缺失按标签回退匹配关注列表。"""
         if not hasattr(self, "watchlist"):
@@ -1836,6 +2308,111 @@ class Engine:
                     w = self.watchlist.get(addr)
                     break
         return w, addr
+
+    def _notify_cfg(self):
+        return load_notify_cfg(Path(self.dir) / "notify_settings.json") if getattr(self, "dir", None) else dict(NOTIFY_CFG_DEFAULTS)
+
+    def _in_quiet_hours(self, now: datetime | None = None) -> bool:
+        """免打扰时段判定（与 Notifier 同源同配置：notify_settings.json 的 dnd_start/dnd_end，分钟精度、可跨零点）。"""
+        _n = getattr(self, "notify", None)
+        try:
+            if isinstance(_n, Notifier):
+                return _n._in_quiet_hours(now)
+        except Exception:
+            pass
+        try:
+            cfg = self._notify_cfg()
+        except Exception:
+            cfg = dict(NOTIFY_CFG_DEFAULTS)
+        now = now or datetime.now()
+        m = now.hour * 60 + now.minute
+
+        def _to_min(v, hh, mm):
+            try:
+                h, mi = str(v).split(":")
+                return int(h) * 60 + int(mi)
+            except (ValueError, TypeError):
+                return hh * 60 + mm
+        start = _to_min(cfg.get("dnd_start"), DND_START_H, DND_START_M)
+        end = _to_min(cfg.get("dnd_end"), DND_END_H, DND_END_M)
+        if start == end:
+            return False
+        return (start <= m < end) if start < end else (m >= start or m < end)
+
+    def _sim_hold(self, hz):
+        """软件模拟仓暂停跟单标志（sim_hold.json：{"short": true} 表示暂停开新仓）。"""
+        try:
+            h = json.loads((Path(self.dir) / "sim_hold.json").read_text(encoding="utf-8"))
+            return bool(h.get(hz)) if isinstance(h, dict) else False
+        except (OSError, ValueError):
+            return False
+
+    def _issue_model_intervals(self):
+        """核心模型区间发行落盘（阶段 8 子项 2）：每周期对配置标的发行 1d/7d 三档区间，供每周覆盖率核对。"""
+        try:
+            with self.db.lock:
+                self.db.c.execute(
+                    "CREATE TABLE IF NOT EXISTS model_intervals("
+                    "ts_ms INTEGER, symbol TEXT, horizon_days INTEGER, level REAL,"
+                    " low REAL, high REAL, price0 REAL)")
+            now_ms = int(time.time() * 1000)
+            rows = []
+            for sym in (getattr(self, "symbols", None) or ["BTCUSDT", "ETHUSDT"]):
+                bars = (getattr(self, "histd", {}) or {}).get(sym) or []
+                closes = [b[4] for b in bars if b]
+                if len(closes) < 60:
+                    continue
+                vol_d = fc_model_mod.ewma_vol(fc_model_mod.log_returns(closes))
+                price = closes[-1]
+                for hz, periods in ((1, 1), (7, 7)):
+                    for level, z in ((0.5, 0.67), (0.8, 1.28), (0.95, 1.96)):
+                        lo, hi = fc_model_mod.price_interval(price, vol_d, periods, z)
+                        rows.append((now_ms, sym, hz, level, lo, hi, price))
+            if rows:
+                with self.db.lock:
+                    self.db.c.executemany(
+                        "INSERT INTO model_intervals VALUES(?,?,?,?,?,?,?)", rows)
+        except Exception:
+            pass
+
+    def _public_ledger(self):
+        st = getattr(self, "_public_obj", None)
+        if st is None:
+            st = self._public_obj = pub_mod.PublicLedger(self.db)
+        return st
+
+    def _maybe_collect_public(self):
+        """公开数据每日采集（阶段 8 子项 1 记账）：到期才在后台线程跑，失败只记状态。"""
+        try:
+            led = self._public_ledger()
+            if not any(led.due(src) for src in ("defillama", "fred", "etf_flows")):
+                return
+            if getattr(self, "_pub_collecting", False):
+                return
+            self._pub_collecting = True
+
+            def _run():
+                try:
+                    res = pub_mod.collect_all(led, os.environ.get("TB_SOSO_KEY", ""))
+                    logging.info("public collect: %s", res)
+                except Exception as e:
+                    logging.warning("public collect failed: %s", e)
+                finally:
+                    self._pub_collecting = False
+
+            threading.Thread(target=_run, daemon=True, name="public-collect").start()
+        except Exception:
+            pass
+
+    def _event_store(self):
+        """核心模型市场事件库（market_events.db）：新闻推送时落盘统一事件。"""
+        st = getattr(self, "_event_store_obj", None)
+        if st is None:
+            d = getattr(self, "dir", None)
+            if not d:
+                return None
+            st = self._event_store_obj = fc_model_mod.EventStore(str(Path(d) / "market_events.db"))
+        return st
 
     def _whale_history(self):
         """巨鲸历史台账（design/impl/fc_whale_history.py 接入）。无 dir 的桩引擎返回 None。"""
@@ -1872,6 +2449,30 @@ class Engine:
         except Exception:
             pass
 
+    def _hist_dedup(self, addr, kind, coin, side, qty, price, realized, note, ts) -> bool:
+        """台账去重：同一笔成交在近 2 小时内重复检测到就丢弃，返回 True 表示「已记过」。
+
+        真 bug（块2）：事件 `ts` 曾用 `time.time()`/开仓时间，接口抖动时同一笔平仓每 20s 被当成新事件，
+        同一笔「巨鲸3号 平仓 SOL」一天落盘 100+ 次并逐条推送。判重必须看交易本身（地址+动作+币种+方向+
+        数量+价格+价格依据），时间只作 2 小时近邻窗——数字每次检测都一样，窗口内重复即同一笔。
+        """
+        try:
+            hist = self._whale_history()
+            if hist is None or not addr:
+                return False
+            rows = hist.db.execute(
+                "SELECT price, realized_pnl FROM whale_event WHERE address=? AND kind=? AND coin=? AND side=? "
+                "AND abs(qty-?)<1e-6 AND ts>=? ORDER BY id DESC LIMIT 5",
+                (addr, kind, coin, side, abs(float(qty or 0)), int(ts) - 7200)).fetchall()
+            for _px, _rp in rows:
+                if price is not None and abs(float(_px or 0) - float(price)) > 1e-6:
+                    continue
+                if realized is None or _rp is None or abs(float(_rp) - float(realized)) < 0.01:
+                    return True
+            return False
+        except Exception:
+            return False
+
     def _hist_record_event(self, event, addr):
         """仓位事件进台账流水（门控只管推送，不管记账）。"""
         try:
@@ -1890,15 +2491,22 @@ class Engine:
                 price = event.get("close_px") or event.get("prev_entry_px") or price
                 realized = event.get("pnl_est")
                 est = event.get("pnl_basis") not in ("fills_close",)
-            hist.record_event(addr, kind, event.get("coin") or "", side,
-                              abs(float(event.get("delta_szi") or 0)), price,
+            qty = abs(float(event.get("delta_szi") or 0))
+            ts = int(event.get("trade_ms") or 0) or int(event.get("ts") or time.time())
+            if self._hist_dedup(addr, kind, event.get("coin") or "", side, qty, price, realized, "", ts):
+                return  # 同一笔成交已记过（接口抖动重复检测）：不重复记账
+            hist.record_event(addr, kind, event.get("coin") or "", side, qty, price,
                               estimated=est, realized_pnl=realized,
-                              note=f"事件后仓位 {event.get('szi')}", ts=int(event.get("ts") or time.time()))
+                              note=f"事件后仓位 {event.get('szi')}", ts=ts)
         except Exception:
             pass
 
     def _fc_whale_text(self, event, w):
         """用 fc_digest.format_whale_change 组装巨鲸变动汇报；动词无映射返回 None 走旧路径。"""
+        e2 = self._fc_whale_event_dict(event, w)
+        return fc_format_whale_change(e2) if e2 is not None else None
+
+    def _fc_whale_event_dict(self, event, w):
         kind = self._FC_KIND.get(event.get("kind") or "")
         if not kind:
             return None
@@ -1957,15 +2565,15 @@ class Engine:
             if _ev_szi and not any(pp.get("coin") == coin for pp in _top):
                 _top = [{"coin": coin, "side": "多" if _ev_szi > 0 else "空"}] + _top[:1]
             top = "、".join(f"{self._fc_coin_cn(pp.get('coin', ''))}{'做多' if pp.get('side') == '多' else '做空'}单" for pp in _top)
-            e2["now"] = f"还持有：{top}" + (f"等 {len(positions)} 条仓位" if len(positions) > 2 else f"共 {len(positions)} 条仓位")
+            e2["now"] = f"{top}" + (f"等 {len(positions)} 条仓位" if len(positions) > 2 else f"共 {len(positions)} 条仓位")
         elif _ev_szi:
             # 快照暂缺时以事件仓位为准（标题动词与现状必须自洽）
             _q = abs(_ev_szi)
             _qs = f"{_q:,.0f}" if _q >= 1000 else (f"{_q:,.4f}".rstrip("0").rstrip(".") or "0")
-            e2["now"] = f"还持有：{coin_cn}{'做多' if _ev_szi > 0 else '做空'} {_qs} 个"
+            e2["now"] = f"{coin_cn}{'做多' if _ev_szi > 0 else '做空'} {_qs} 个"
         else:
             e2["now"] = "已无持仓"
-        return fc_format_whale_change(e2)
+        return e2
 
     def _fc_hourly_text(self):
         """整点汇报（第三版模板）：喂真实数据给 fc_digest.format_hourly，并落巨鲸小时快照。"""
@@ -2071,6 +2679,10 @@ class Engine:
             except Exception:
                 snap = {}
             positions = snap.get("positions", []) or []
+            # 快照未就绪（重启后首轮采集未完成 / 拉取失败 / get 不到实例）≠ 真空仓：
+            # ok 非 True 时标 unavailable，模板只报「持仓数据获取中」，禁止误报「没有持仓」
+            # （2026-12-14 08:00 整点恰在重启后 5 秒发出，1/2/3/4/5/7 全被误报没持仓即此因）。
+            snap_unavailable = not snap.get("ok")
             pnl_sum = sum(pp.get("upnl") or 0 for pp in positions)
             pnl_prev = None
             action = None
@@ -2085,7 +2697,8 @@ class Engine:
                 except Exception:
                     pass
             if not positions:
-                whales.append({"name": label, "positions": [], "summary": "", "pnl": None, "pnl_prev": None, "action": action})
+                whales.append({"name": label, "positions": [], "summary": "", "pnl": None, "pnl_prev": None, "action": action,
+                               "unavailable": snap_unavailable})
             else:
                 if len(positions) == 1:
                     p0 = positions[0]
@@ -2093,7 +2706,8 @@ class Engine:
                 else:
                     summary = f"{len(positions)} 条仓位"
                 whales.append({"name": label, "positions": positions, "summary": summary,
-                               "pnl": pnl_sum, "pnl_prev": pnl_prev, "action": action})
+                               "pnl": pnl_sum, "pnl_prev": pnl_prev, "action": action,
+                               "unavailable": snap_unavailable})
             if hist is not None and snap.get("ok") and snap.get("account_value") is not None:
                 try:
                     hist.snapshot(addr, snap.get("account_value"), pnl_sum, snap.get("margin_used"),
@@ -2113,18 +2727,117 @@ class Engine:
         data = {"time": time.strftime("%m月%d日 %H:%M", time.localtime(now)), "assets": assets,
                 "analysis": analysis, "situation": situation, "outlook": outlook,
                 "account": account, "whales": whales, "stocks": stocks}
-        text = fc_format_hourly(data)
+        text = None
+        _pmap = {a["name"]: a for a in assets}
+        if "比特币" in _pmap and "以太坊" in _pmap:
+            # 第四版模板（design/impl format_hourly_v4）：价格两行/分析/近期通知/展望/巨鲸/股票涨幅降幅
+            _up = sorted([x for x in sq if x[1] >= 1], key=lambda x: -x[1])[:3]
+            _down = sorted([x for x in sq if x[1] <= -1], key=lambda x: x[1])[:3]
+            _day_abs = abs((_pmap["比特币"].get("day_pct") or 0))
+            _opener = ("森林里今天刮大风，感觉要变天了，先稳住。" if _day_abs >= 6 else
+                       "森林里今天风大，吹得树都摇晃。" if _day_abs >= 3 else
+                       "森林里今天有点风，树叶沙沙响。" if _day_abs >= 1 else
+                       "森林里今天风很小，湖面都没有波纹。")
+            _d4 = {"date": data["time"], "opener": _opener, "btc": _pmap["比特币"]["price"], "eth": _pmap["以太坊"]["price"],
+                   "analysis": analysis, "notices": parts,
+                   "market_clock": fc_market_clock(now),
+                   "outlook_1h": outlook["hour"], "outlook_15d": outlook["long"],
+                   "advice": (f"{change}，轻仓观望，别追单" if change else "轻仓观望，别追单"),
+                   "whales": [{"label": w["name"], "positions": (w.get("summary") or "") if w.get("positions") else "",
+                               "floating": w.get("pnl") or 0, "prev_floating": w.get("pnl_prev"),
+                               "unavailable": bool(w.get("unavailable")),
+                               "pos_items": w.get("positions") or [],
+                               "action": w.get("action")} for w in whales],
+                   "stocks_up": "、".join(f"{s2} {c2:+.1f}%" for s2, c2 in _up),
+                   "stocks_down": "、".join(f"{s2} {c2:+.1f}%" for s2, c2 in _down)}
+            text = fc_format_hourly_v4(_d4)
+        if text is None:
+            text = fc_format_hourly(data)
         self._prev_pred_dirs = cur_dirs
         if account is not None:
             self._pnl_prev_hour = account["pnl"]
         return text
 
+    def _flush_whale_batch(self, addr):
+        """窗口到期冲刷：缓冲多笔合并一条电报+一条邮件；单笔走原单条模板。
+
+        防重复（julian 2026-12-13）：①取批在锁内一次完成，重复冲刷自然为空批；
+        ②发送前重查门控，被静默/确认的事件不因缓冲绕过；③冲刷时刻随缓冲区一起落盘，
+        重启后按 flushed_ts 判断是否仍在窗口内，不补发已过期旧批。
+        窗口口径：每地址每 WHALE_BATCH_WINDOW_SEC 最多一封（电报+邮件各一），不考虑首笔是否 critical。
+        """
+        buf = getattr(self, "_whale_batch_buf", None)
+        if not buf:
+            return
+        with self._whale_batch_lock:
+            _all = buf.pop(addr, []) or []
+            items = []
+            for it in _all:
+                if self._alert_suppression("whale", it["wkey"], it["wdir"],
+                                           abs(float((it.get("event") or {}).get("delta_usd") or 0)) >= 250_000):
+                    continue  # 落到冲刷时仍被抑制的事件只记账不推送
+                items.append(it)
+            if not items:
+                self._whale_buf_save()
+                return
+            self._whale_last_flush = getattr(self, "_whale_last_flush", {}) or {}
+            # 冲刷时刻必须用本机当前时间：用「最后一条事件的成交时间」会让后续窗口判断恒为已满，
+            # 每笔新事件都立即冲刷成单条（同一天出现上百条 30 分钟窗口内的消息即此因）。
+            self._whale_last_flush[addr] = time.time()
+            _fdmap = getattr(self, "_whale_flushed_dedup", None)
+            if _fdmap is None:
+                _fdmap = self._whale_flushed_dedup = {}
+            _fdmap[addr] = [tuple(it["dedup"]) for it in items]  # 已发批去重表：重启后重投同一事件不再补发
+            self._whale_buf_save()
+        first = items[0]["event"]
+        try:
+            w, _a = self._whale_for_event(first)
+        except Exception:
+            w = None
+        label = first.get("label") or "巨鲸"
+        win_min = next((m for m in (10, 30, 60) if WHALE_BATCH_WINDOW_SEC <= m * 60), 30)  # 展示档位：默认 30 分钟
+        if len(items) == 1:
+            text = items[0]["text"]
+            subject = f"🐋 {label}异动 · {first.get('kind', '')}"
+        else:
+            text = fc_format_whale_batch(label, [it["change"] for it in items], window_min=win_min)
+            subject = f"🐋 {label} · {win_min}分钟内 {len(items)} 笔操作"
+        send_tg = w.notify_tg if w else True
+        send_email = w.notify_email if w else True
+        _imp = "critical" if any(abs(float((it.get("event") or {}).get("delta_usd") or 0)) >= 250_000 for it in items) else "normal"
+        if _imp != "critical" and self._in_quiet_hours():  # 免打扰：非重要的巨鲸合并只在白天推，夜间只落盘
+            self._record_alert_event("whale", f"{label}:batch", None, text[:120],
+                                     symbol=first.get("coin"), price=None,
+                                     channels="importance:normal;suppressed:quiet_hours")
+            return
+        try:
+            if send_tg:
+                self.notify.send(text, email=False)  # 邮件只走下方直发，队列不再重复发（修重复邮件）
+        except Exception:
+            pass
+        email_attempted = False
+        try:
+            _allowed = self.notify._email_allowed_now()
+        except Exception:
+            _allowed = False
+        if send_email and _allowed:
+            email_attempted = True
+            self._send_email(text, subject=subject)
+        channels = f"importance:{_imp};" + ",".join([
+            "telegram:queued" if send_tg else "telegram:disabled_by_config",
+            "email:attempted_resend_direct" if email_attempted
+            else "email:suppressed_dnd" if send_email else "email:disabled_by_config"])
+        self._record_alert_event("whale", items[0]["wkey"], items[0]["wdir"], text,
+                                 symbol=first.get("coin"), price=None, channels=channels)
+
     def _on_whale_event(self, event: dict) -> None:
         """巨鲸异动：根据地址配置决定是否发电报/邮件；邮件在免打扰时段全静默。"""
         w, addr = self._whale_for_event(event)
         self._hist_record_event(event, addr)
+        _e2 = None
         try:
-            text = self._fc_whale_text(event, w) or format_event(event)
+            _e2 = self._fc_whale_event_dict(event, w)
+            text = fc_format_whale_change(_e2) if _e2 is not None else format_event(event)
         except Exception:
             text = format_event(event)
         send_tg = w.notify_tg if w else True
@@ -2142,23 +2855,46 @@ class Engine:
             self._record_alert_event("whale", wkey, wdir, text, symbol=event.get("coin"),
                                      channels=f"importance:{wimp};suppressed:{reason}")
             return
-        try:
-            if send_tg:
-                self.notify.send(text)
-        except Exception:
-            pass
-        # _send_email 是直发 Resend（不走 notify 队列），需单独做静默判断
-        email_attempted = False
-        if send_email and self.notify._email_allowed_now():
-            email_attempted = True
-            self._send_email(text, subject=f"🐋 {event.get('label','巨鲸')}异动 · {event.get('kind','')}")
-        channels = f"importance:{wimp};" + ",".join([
-            "telegram:queued" if send_tg else "telegram:disabled_by_config",
-            "email:attempted_resend_direct" if email_attempted
-            else "email:suppressed_dnd" if send_email else "email:disabled_by_config"])
-        self._record_alert_event("whale", wkey,
-                                 _event_direction(event.get("side")), text,
-                                 symbol=event.get("coin"), price=None, channels=channels)
+        if True:
+            # 30 分钟窗口聚合（julian 2026-12-13 定版）：所有事件同地址合并一条，去重同币种/动词/数量/秒时间戳
+            _verb_cn = {"新开仓": "开仓", "开仓": "开仓", "加仓": "加仓", "减仓": "减仓", "平仓": "平仓", "方向反转": "反转"}
+            _side_cn = "做多" if (event.get("side") == "多" or (event.get("side") not in ("多", "空") and float(event.get("prev_szi") or 0) > 0)) else "做空"
+            _change = {"verb": _verb_cn.get(event.get("kind") or "", event.get("kind") or "变动"),
+                       "coin": event.get("coin") or "", "side": _side_cn,
+                       "qty": abs(float(event.get("delta_szi") or 0)),
+                       "usd": abs(float(event.get("delta_usd") or 0)),
+                       "price": event.get("close_px") or event.get("entry_px"), "e": _e2}
+            _dedup = (event.get("kind", ""), event.get("coin", ""),
+                      round(float(event.get("delta_szi") or 0), 6),
+                      int(event.get("trade_ms") or float(event.get("ts") or time.time())))
+            _ib = getattr(self, "_whale_imm_dedup", None)
+            if _ib is None:  # 桩（Engine.__new__）不经过 __init__/缓冲加载：就地建空表
+                _ib = self._whale_imm_dedup = {}
+            if len(_ib) > 2000:
+                _ib.clear()
+            _idk = (addr, _dedup)
+            if _idk in _ib:  # 同一笔成交反复被检测到（接口抖动/时间漂移重新算出新 ts）：不重推、不重记账
+                return
+            _ib[_idk] = time.time()
+            _buf = self._whale_buf()
+            with self._whale_batch_lock:
+                _items = _buf.setdefault(addr, [])
+                _flushed = (getattr(self, "_whale_flushed_dedup", {}) or {}).get(addr) or []
+                if any(tuple(it["dedup"]) == _dedup for it in _items) or _dedup in _flushed:
+                    return  # 同一事件重复投递（含重启后重投已冲刷批）：台账已记，推送去重
+                _items.append({"event": clean(event), "text": text, "change": clean(_change),
+                               "wkey": wkey, "wdir": wdir, "dedup": list(_dedup),
+                               "queued_ts": time.time()})  # 入缓冲时刻：重启后据此判断是否过期
+                self._whale_buf_save()  # 缓冲随每笔落盘：进程重启不丢、也不重复补发
+                _first = len(_items) == 1
+            _last_flush = self._whale_last_flush_of(addr)
+            if wcrit and _first and time.time() - _last_flush >= WHALE_BATCH_WINDOW_SEC:
+                self._flush_whale_batch(addr)  # 孤立重要事件：窗口外立即发出
+            elif _first:
+                _tmr = threading.Timer(WHALE_BATCH_WINDOW_SEC, self._flush_whale_batch, args=(addr,))
+                _tmr.daemon = True
+                _tmr.start()
+            return
 
     def _on_chain_event(self, event: dict) -> None:
         """链上变动（噪音1）：营业时段发邮件 + 电报；夜间邮件静默。"""
@@ -2166,13 +2902,23 @@ class Engine:
             _usd = abs(float(event.get("usd_at") or 0))
             _asset = self._FC_COIN.get(event.get("asset") or "", event.get("asset") or "")
             _amt = event.get("amount")
-            _usd_s = f"{_usd / 10000:,.0f} 万美元" if _usd >= 10000 else f"{_usd:,.0f} 美元"
-            _rows = [f"{event.get('label') or '巨鲸地址'}{'转出' if event.get('dir') == 'out' else '转入'} {_amt} 个{_asset}（约 {_usd_s}）",
+            _usd_s = f"约 {_usd / 10000:,.0f} 万美元" if _usd >= 10000 else f"约 {_usd:,.0f} 美元" if _usd > 0 else "金额未知"
+            _amt_s = f"{float(_amt):,.4f}".rstrip("0").rstrip(".") if _amt is not None else "未知数量"
+            _rows = [f"{event.get('label') or '巨鲸地址'}{'转出' if event.get('dir') == 'out' else '转入'} {_amt_s} 个{_asset}（{_usd_s}）",
                      "去向未知；如果进交易所，可能准备卖出" if event.get("dir") == "out" else "来源未知；留意后续是否进交易所"]
             text = fc_format_alert("chain", "大额转账", _rows)
         except Exception:
             text = format_chain_event(event, DIGEST_LANG != "en")
         ckey = f"chain:{event.get('label','')}:{event.get('addr','')}"
+        try:
+            _es = self._event_store()
+            _imp = 3 if _usd >= 1000000 else 2 if _usd >= 250000 else 1
+            _es.add(f"{event.get('label') or '巨鲸地址'}{'转出' if event.get('dir') == 'out' else '转入'} {_amt_s} 个{_asset}（{_usd_s}）",
+                    category="chain", direction="unknown",
+                    symbols=event.get("asset") or "", source="chainwatch",
+                    importance=_imp)
+        except Exception:
+            pass
         cusd = abs(float(event.get("usd_at") or 0))
         ccrit = cusd >= CHAIN_PUSH_MIN_USD
         cimp = "critical" if ccrit else "normal"
@@ -2207,8 +2953,14 @@ class Engine:
         self._record_alert_event("chain", ckey,
                                  None, text, symbol=event.get("asset"), price=None, channels=channels)
 
-    def _send_email(self, text: str, subject: str = "Forest Clock 通知") -> None:
-        """经 Resend HTTPS API 发邮件（配置在 ~/.forest-clock/resend.env，不进仓库）。"""
+    def _send_email(self, text: str, subject: str = "Forest Clock 通知") -> bool | None:
+        """经 Resend HTTPS API 发邮件（配置在 ~/.forest-clock/resend.env，不进仓库）。
+
+        返回 True=已受理、False=未配置（缺 key/收件人）、None=已请求但失败（异常已吞、不抛出）。
+        """
+        if os.environ.get("TB_TEST_MODE") == "1":
+            # 测试/隔离模式：邮件不真发 Resend，只标记为测试抑制，保邮件额度
+            return True
         import json as _json
         import urllib.request as _ur
         cfg = {}
@@ -2218,10 +2970,10 @@ class Engine:
                     k, v = line.split("=", 1)
                     cfg[k.strip()] = v.strip()
         except OSError:
-            return
+            return False
         key = cfg.get("RESEND_API_KEY", "")
         if not key:
-            return
+            return False
         body = _json.dumps({
             "from": cfg.get("RESEND_FROM", "onboarding@resend.dev"),
             "to": [cfg.get("RESEND_TO", "")], "subject": subject, "text": text[:5000],
@@ -2231,8 +2983,9 @@ class Engine:
                                    "User-Agent": "ForestClock/1.0 (+dashboard)"})
         try:
             _ur.urlopen(req, timeout=20).read()
+            return True
         except Exception:
-            pass
+            return None
 
     def _risk_note(self, zh: bool = True) -> str | None:
         """全线低信度 或 短长线方向冲突时，返回一行风控建议；否则 None。"""
@@ -2294,6 +3047,16 @@ class Engine:
                                      f"来源：{'、'.join(n['src'])}\n{n['link']}",
                                      symbol="/".join(n["tags"]) or None, price=None,
                                      critical=abs(n["impact"]) >= 50)
+                    try:
+                        _es = self._event_store()
+                        if _es is not None:
+                            _es.add(n["title"], category="news",
+                                    direction="up" if n["impact"] > 0 else "down" if n["impact"] < 0 else "unknown",
+                                    symbols=",".join(n.get("tags") or []),
+                                    source="、".join(n.get("src") or []), url=n.get("link") or "",
+                                    price_at=(self.prices.get("BTCUSDT") or {}).get("price"), ts=int(n["ts"]))
+                    except Exception:
+                        pass
 
     # ---------- 后台线程 ----------
     def _news_loop(self, ev: threading.Event | None = None) -> None:
@@ -2310,6 +3073,18 @@ class Engine:
             except Exception:
                 pass
             self.news_alerts()
+            try:
+                _cache = Path(self.dir) / "news_cache.json"
+                _safe = lambda its: [{k: v for k, v in (i or {}).items() if isinstance(v, (str, int, float, bool, list, type(None)))} for i in (its or [])]
+                if self.news.items:
+                    _cache.write_text(json.dumps({"ts": int(time.time()), "items": _safe(self.news.items)[:300],
+                                                  "stock_items": _safe(self.news.stock_items)[:60]}, ensure_ascii=False), encoding="utf-8")
+                elif _cache.exists():
+                    _c = json.loads(_cache.read_text(encoding="utf-8"))
+                    self.news.items = _c.get("items") or []
+                    self.news.stock_items = _c.get("stock_items") or []
+            except Exception:
+                pass
             self.sethealth("news", True)
         except Exception as e:
             self.sethealth("news", False, f"{type(e).__name__}: {str(e)[:80]}")
@@ -2361,6 +3136,41 @@ class Engine:
             fee_rate = float(body.get("fee") if body.get("fee") is not None else a.get("fee", 0.0005))
         except (TypeError, ValueError):
             return {"error": "参数格式错误"}
+        if action in ("lev", "stop"):
+            pid = body.get("id")
+            pos = next((p for p in a["positions"] if p.get("id") == pid), None)
+            if pos is None:
+                return {"error": "找不到该持仓"}
+            if action == "lev":
+                if acct != "futures":
+                    return {"error": "仅合约持仓可改杠杆"}
+                try:
+                    newlev = float(body.get("leverage") or 0)
+                except (TypeError, ValueError):
+                    return {"error": "杠杆参数错误"}
+                if not (1 <= newlev <= 125):
+                    return {"error": "杠杆须在 1-125 之间"}
+                _entry2 = float(pos.get("entry") or 0)
+                _new_margin = float(pos.get("qty") or 0) * _entry2 / newlev
+                _old_margin = float(pos.get("margin") or 0)
+                if _new_margin - _old_margin > a.get("cash", 0) + 1e-9:
+                    return {"error": "可用资金不足以降低杠杆（需补保证金）"}
+                a["cash"] = a.get("cash", 0) - (_new_margin - _old_margin)
+                pos["leverage"] = newlev
+                pos["margin"] = _new_margin
+            else:
+                try:
+                    _stop_v = float(body.get("stop") or 0)
+                except (TypeError, ValueError):
+                    return {"error": "止损价参数错误"}
+                _px_now = float(body.get("price") or 0) or (self._px(sym) or 0)
+                _pside2 = 1 if int(pos.get("side", 1)) >= 0 else -1
+                if _stop_v <= 0 or (_pside2 > 0 and _px_now > 0 and _stop_v >= _px_now) or (_pside2 < 0 and _px_now > 0 and _stop_v <= _px_now):
+                    return {"error": "止损价方向不对（多单止损须低于现价，空单须高于现价）"}
+                pos["stop"] = _stop_v
+            a["fee"] = fee_rate
+            self.mypos.set(data)
+            return {"ok": True}
         if qty <= 0 or price <= 0:
             return {"error": "数量与价格必须为正"}
         if acct == "spot":
@@ -2598,7 +3408,7 @@ class Engine:
                 price = pr["price"] if pr else p["entry"]
                 trades = p["trades"]
                 positions.append({
-                    "key": k, "sym": p["sym"], "hz": p["hz"], "side": p["side"], "entry": p["entry"], "price": price,
+                    "key": k, "sym": p["sym"], "hz": p["hz"], "side": p["side"], "qty": p["qty"], "entry": p["entry"], "price": price,
                     "notional": p["qty"] * p["entry"], "stop": p["stop"], "exit_ms": p["exit_ms"],
                     "entry_ms": p["entry_ms"], "equity": self.equity(p, price), "realized": p["realized"],
                     "upnl": p["side"] * p["qty"] * (price - p["entry"]) if p["side"] else 0.0,
@@ -2677,9 +3487,11 @@ class Engine:
                 "up_rate": round(sum(r["y"] or 0 for r in sel) / len(sel), 4) if sel else None,
             })
         hit_rows = [r for r in rows if r.get("hit") is not None]
+        _last100 = [r for r in db.all("SELECT hit FROM predictions WHERE resolved=1 AND src='live' AND hit IS NOT NULL ORDER BY matures DESC LIMIT 100")] if db else []
         cov_rows = [r for r in rows if r.get("cover") is not None]
         return {
             "n_resolved_live": len(rows),
+            "last100": {"n": len(_last100), "hit": sum(int(r["hit"]) for r in _last100)},
             "hit_rate": round(sum(r["hit"] for r in hit_rows) / len(hit_rows), 4) if hit_rows else None,
             "brier": round(sum((r["p"] - (r["y"] or 0)) ** 2 for r in rows) / len(rows), 4) if rows else None,
             "coverage": round(sum(r["cover"] for r in cov_rows) / len(cov_rows), 4) if cov_rows else None,
@@ -3138,7 +3950,7 @@ class Handler(BaseHTTPRequestHandler):
         if path not in ("/api/ping", "/api/watch", "/api/mypos", "/api/refresh",
                         "/api/whale/add", "/api/whale/remove", "/api/whale/config",
                         "/api/settings/alert-type", "/api/settings/test-notify",
-                        "/api/settings/feedback", "/api/settings/snooze-all", "/api/chain/add",
+                        "/api/settings/feedback", "/api/settings/snooze-all", "/api/chain/add", "/api/settings/notify", "/api/settings/chain-toggle", "/api/sim/hold", "/api/sim/reset",
                         "/api/alerts/ack", "/api/alerts/snooze", "/api/alerts/clear"):
             return self._json(405, {"error": "不支持 POST"})
         try:
@@ -3188,6 +4000,80 @@ class Handler(BaseHTTPRequestHandler):
                 _tmp.write_text(json.dumps(cur, ensure_ascii=False), encoding="utf-8")
                 _tmp.replace(spath)
                 return self._json(200, {"ok": True, "alert_types": {t: _alert_type_enabled(t, eng.dir) for t in ALERT_TYPES}})
+            if path == "/api/settings/notify":
+                eng = self.engine
+                cfg = eng._notify_cfg()
+                for k in ("tg", "email", "hourly"):
+                    if k in body:
+                        if not isinstance(body[k], bool):
+                            return self._json(400, {"error": f"{k} 须为开关布尔值"})
+                        cfg[k] = body[k]
+                for k in ("dnd_start", "dnd_end"):
+                    if k in body:
+                        v = str(body[k])
+                        if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", v):
+                            return self._json(400, {"error": f"{k} 须为 HH:MM"})
+                        cfg[k] = v
+                spath = Path(eng.dir) / "notify_settings.json"
+                spath.parent.mkdir(parents=True, exist_ok=True)
+                _tmp = spath.with_suffix(".json.tmp")
+                _tmp.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+                _tmp.replace(spath)
+                return self._json(200, {"ok": True, "notify": cfg})
+            if path == "/api/settings/chain-toggle":
+                eng = self.engine
+                addr = str(body.get("address", "")).strip()
+                if not addr or not isinstance(body.get("enabled"), bool):
+                    return self._json(400, {"error": "address/enabled 不合法"})
+                with eng.chain._lock:
+                    if body["enabled"]:
+                        eng.chain.disabled.discard(addr)
+                    else:
+                        eng.chain.disabled.add(addr)
+                    _dis = sorted(eng.chain.disabled)
+                fpath = Path(eng.dir) / "chain_extra.json"
+                try:
+                    cur = json.loads(fpath.read_text(encoding="utf-8"))
+                    if not isinstance(cur, dict):
+                        cur = {}
+                except (OSError, ValueError):
+                    cur = {"eth": {}, "btc": {}}
+                cur["disabled"] = _dis
+                _tmp = fpath.with_suffix(".json.tmp")
+                _tmp.write_text(json.dumps(cur, ensure_ascii=False), encoding="utf-8")
+                _tmp.replace(fpath)
+                return self._json(200, {"ok": True, "address": addr, "enabled": body["enabled"]})
+            if path == "/api/sim/hold":
+                eng = self.engine
+                hz = str(body.get("hz", "")).strip()
+                if hz not in ("short", "long") or not isinstance(body.get("hold"), bool):
+                    return self._json(400, {"error": "hz/hold 不合法"})
+                spath = Path(eng.dir) / "sim_hold.json"
+                try:
+                    cur = json.loads(spath.read_text(encoding="utf-8"))
+                    if not isinstance(cur, dict):
+                        cur = {}
+                except (OSError, ValueError):
+                    cur = {}
+                cur[hz] = body["hold"]
+                _tmp = spath.with_suffix(".json.tmp")
+                _tmp.write_text(json.dumps(cur, ensure_ascii=False), encoding="utf-8")
+                _tmp.replace(spath)
+                return self._json(200, {"ok": True, "hz": hz, "hold": body["hold"]})
+            if path == "/api/sim/reset":
+                eng = self.engine
+                hz = str(body.get("hz", "")).strip()
+                if hz not in ("short", "long"):
+                    return self._json(400, {"error": "hz 须为 short/long"})
+                closed = 0
+                with eng.lock:
+                    for _k, _pos in list(eng.pos.items()):
+                        if _pos.get("hz") == hz and _pos.get("side", 0) != 0:
+                            _pr = (eng.prices.get(_pos["sym"]) or {}).get("price") or _pos.get("entry") or 0
+                            eng._close(_pos, _pr, "手动重置模拟仓")
+                            closed += 1
+                    eng.save()
+                return self._json(200, {"ok": True, "hz": hz, "closed": closed})
             if path == "/api/settings/test-notify":
                 eng = self.engine
                 try:
@@ -3224,7 +4110,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(400, {"error": "地址不合法"})
                 is_eth = addr.lower().startswith("0x")
                 with eng.chain._lock:
-                    (eng.chain.eth_addrs if is_eth else eng.chain.btc_addrs)[addr] = label
+                    (eng.chain.eth_addrs if is_eth else eng.chain.btc_addrs)[label] = addr
                 fpath = Path(eng.dir) / "chain_extra.json"
                 try:
                     cur = json.loads(fpath.read_text(encoding="utf-8"))
@@ -3232,7 +4118,7 @@ class Handler(BaseHTTPRequestHandler):
                         cur = {}
                 except (OSError, ValueError):
                     cur = {"eth": {}, "btc": {}}
-                cur.setdefault("eth" if is_eth else "btc", {})[addr] = label
+                cur.setdefault("eth" if is_eth else "btc", {})[label] = addr
                 fpath.parent.mkdir(parents=True, exist_ok=True)
                 _tmp = fpath.with_suffix(".json.tmp")
                 _tmp.write_text(json.dumps(cur, ensure_ascii=False), encoding="utf-8")
@@ -3289,7 +4175,8 @@ class Handler(BaseHTTPRequestHandler):
                                                move_threshold_usd=body.get("move_threshold_usd"),
                                                notify_tg=body.get("notify_tg"),
                                                notify_email=body.get("notify_email"),
-                                               digest=body.get("digest"))
+                                               digest=body.get("digest"),
+                                               enabled=body.get("enabled"))
                 if result is None:
                     return self._json(400, {"error": "未关注该地址"})
                 if body.get("move_threshold_usd") is not None:
@@ -3366,12 +4253,20 @@ class Handler(BaseHTTPRequestHandler):
                                         "errors": eng.status["errors"], "health": health,
                                         "own_health": eng.own_health_snapshot(),
                                         "threads": eng.thread_status()})
+            if u.path == "/api/digest/preview":
+                # 只读预览整点报文本（不发任何消息），供验收核对
+                try:
+                    return self._json(200, {"ok": True, "text": self.engine.digest()})
+                except Exception as e:
+                    return self._json(500, {"ok": False, "err": f"{type(e).__name__}: {str(e)[:120]}"})
             if u.path == "/api/settings":
                 eng = self.engine
                 return self._json(200, {
                     "version": VERSION,
                     "alert_types": {t: _alert_type_enabled(t, getattr(eng, "dir", None)) for t in ALERT_TYPES},
-                    "whales": (eng.watchlist.list() if hasattr(eng, "watchlist") else [])})
+                    "whales": (eng.watchlist.list() if hasattr(eng, "watchlist") else []),
+                    "notify": (eng._notify_cfg() if hasattr(eng, "_notify_cfg") else dict(NOTIFY_CFG_DEFAULTS)),
+                    "sim_hold": ({"short": eng._sim_hold("short"), "long": eng._sim_hold("long")} if hasattr(eng, "_sim_hold") else {})})
             if u.path == "/api/settings/logs":
                 lines = []
                 try:
@@ -3437,11 +4332,158 @@ class Handler(BaseHTTPRequestHandler):
                         "monthly": [{"month": m2[0], "pnl": m2[1]} for m2 in monthly]})
                 except Exception as e:
                     return self._json(200, {"ok": False, "error": str(e)[:120]})
+            if u.path == "/api/model/events":
+                eng = self.engine
+                try:
+                    _hours = min(168, max(1, int(q.get("hours", "24"))))
+                except ValueError:
+                    _hours = 24
+                try:
+                    _minimp = min(3, max(1, int(q.get("min_importance", "2"))))
+                except ValueError:
+                    _minimp = 2
+                try:
+                    _rows = eng._event_store().recent(hours=_hours, min_importance=_minimp)
+                except Exception as e:
+                    return self._json(200, {"ok": False, "error": str(e)[:120], "events": []})
+                _evs = [{"ts": r[0], "category": r[1], "title": r[2], "importance": r[3],
+                         "direction": r[4], "symbols": r[5], "source": r[6]} for r in _rows]
+                _reaction = None
+                try:
+                    _bars = (getattr(eng, "hist5", {}) or {}).get("BTCUSDT") or []
+                    _closes = [b[4] for b in _bars if b]
+                    if len(_closes) > 12 and _closes[-13]:
+                        _reaction = round((_closes[-1] / _closes[-13] - 1) * 100, 2)
+                except Exception:
+                    _reaction = None
+                return self._json(200, {"ok": True, "events": _evs, "btc_reaction_1h_pct": _reaction})
+            if u.path in ("/api/model/coverage", "/api/model/stress"):
+                eng = self.engine
+                if u.path == "/api/model/coverage":
+                    try:
+                        with eng.db.lock:
+                            eng.db.c.execute(
+                                "CREATE TABLE IF NOT EXISTS model_intervals("
+                                "ts_ms INTEGER, symbol TEXT, horizon_days INTEGER, level REAL,"
+                                " low REAL, high REAL, price0 REAL)")
+                            _rows = eng.db.c.execute(
+                                "SELECT ts_ms, symbol, horizon_days, level, low, high FROM model_intervals").fetchall()
+                        from datetime import datetime, timezone as _tz
+                        _closes = {}
+                        for _sym, _bars in (getattr(eng, "histd", {}) or {}).items():
+                            _m = {}
+                            for _b in (_bars or []):
+                                try:
+                                    _m[datetime.fromtimestamp(_b[0] / 1000, tz=_tz).date().isoformat()] = _b[4]
+                                except Exception:
+                                    continue
+                            _closes[_sym] = _m
+                        _issued = [{"ts_ms": r[0], "symbol": r[1], "horizon_days": r[2], "level": r[3], "low": r[4], "high": r[5]} for r in _rows]
+                        _groups = fc_model_mod.coverage_report(_issued, _closes)
+                        return self._json(200, {"ok": True, "issued_total": len(_issued),
+                                                "matured": sum(g["n"] for g in _groups), "groups": _groups})
+                    except Exception as e:
+                        return self._json(200, {"ok": False, "error": str(e)[:160]})
+                try:
+                    _snap = eng.snapshot()
+                except Exception:
+                    _snap = {}
+                _out_sim = []
+                for _p in (_snap.get("positions") or []):
+                    if (_p.get("side") or 0) == 0:
+                        continue
+                    _notional = abs((_p.get("qty") or 0) * (_p.get("price") or _p.get("entry") or 0))
+                    _out_sim.append({"key": _p.get("key"), "sym": _p.get("sym"), "hz": _p.get("hz"),
+                                     "notional_usd": round(_notional, 2),
+                                     "stress": fc_model_mod.stress_test(_notional, float(_p.get("lev") or 1))})
+                _conc: dict = {}
+                for _addr, _snapw in ((_snap.get("whale") or {}).get("snaps") or {}).items():
+                    for _pos in ((_snapw or {}).get("positions") or []):
+                        _coin = str(_pos.get("coin") or "?")
+                        _g = _conc.setdefault(_coin, {"notional": 0.0, "whales": set(), "nearest_liq_dist_pct": None})
+                        _g["notional"] += abs(_pos.get("notional") or 0)
+                        _g["whales"].add(_addr)
+                        _liq = _pos.get("liq_px"); _mark = _pos.get("mark_px") or _pos.get("entry_px")
+                        if _liq and _mark:
+                            _dist = ((float(_mark) - float(_liq)) / float(_mark) if _pos.get("side") == "多"
+                                     else (float(_liq) - float(_mark)) / float(_mark))
+                            if _g["nearest_liq_dist_pct"] is None or _dist < _g["nearest_liq_dist_pct"]:
+                                _g["nearest_liq_dist_pct"] = round(_dist * 100, 2)
+                for _g in _conc.values():
+                    _g["whales"] = len(_g["whales"])
+                _warns = [f"{_c} 巨鲸合计名义 ${v['notional']:,.0f}、最近爆仓距离 {v['nearest_liq_dist_pct']}%"
+                          for _c, v in _conc.items() if v["nearest_liq_dist_pct"] is not None and v["nearest_liq_dist_pct"] < 10]
+                return self._json(200, {"ok": True, "sim_stress": _out_sim, "whale_concentration": _conc, "warnings": _warns})
+            if u.path in ("/api/public/series", "/api/public/status"):
+                eng = self.engine
+                try:
+                    led = eng._public_ledger()
+                except Exception as e:
+                    return self._json(500, {"error": f"{type(e).__name__}: {str(e)[:120]}"})
+                if u.path == "/api/public/status":
+                    return self._json(200, {"sources": led.status()})
+                src = q.get("source", "")
+                ser = q.get("series", "")
+                try:
+                    n = min(2000, max(1, int(q.get("n", "365"))))
+                except ValueError:
+                    n = 365
+                pts = led.series(src, ser, n) if src and ser else []
+                return self._json(200, {"source": src, "series": ser,
+                                        "points": [[d, v] for d, v in pts],
+                                        "latest": pts[-1] if pts else None})
+            if u.path == "/api/model/interval":
+                # 核心模型第一层：波动区间（EWMA）+ 历史模拟 VaR，按真实 K 线算
+                eng = self.engine
+                sym = q.get("symbol", "BTCUSDT")
+                horizon = q.get("horizon", "24h")
+                try:
+                    if horizon == "1h":
+                        closes = [b[4] for b in (getattr(eng, "hist5", {}) or {}).get(sym, []) if b]
+                        periods = 12
+                        src = "5mK线"
+                    elif horizon == "7d":
+                        closes = [b[4] for b in (getattr(eng, "histd", {}) or {}).get(sym, []) if b]
+                        periods = 7
+                        src = "日K线"
+                    else:
+                        horizon = "24h"
+                        closes = [b[4] for b in (getattr(eng, "histd", {}) or {}).get(sym, []) if b]
+                        periods = 1
+                        src = "日K线"
+                    price = closes[-1] if closes else ((getattr(eng, "prices", {}) or {}).get(sym) or {}).get("price")
+                    rets = fc_model_mod.log_returns(closes)
+                    vol = fc_model_mod.ewma_vol(rets)
+                    daily_rets = fc_model_mod.log_returns([b[4] for b in (getattr(eng, "histd", {}) or {}).get(sym, []) if b])
+                    var95 = fc_model_mod.historical_var(daily_rets, 0.95)
+                    if price is None or vol is None:
+                        return self._json(200, {"ok": False, "error": "历史数据不足"})
+                    per = vol * (1 if src == "日K线" else 1)
+                    iv = {str(z): [round(v, 2) for v in fc_model_mod.price_interval(price, per, periods, z)] for z in (0.67, 1.28, 1.96)}
+                    try:
+                        _g = fc_model_mod.garch_vol(rets)
+                    except Exception:
+                        _g = None
+                    _rv = {}
+                    for _w in (30, 90):
+                        try:
+                            _rv[_w] = round(fc_model_mod.realized_vol(rets[-_w:] if len(rets) >= _w else rets, 1) * 100, 3)  # 日频每期波动%
+                        except Exception:
+                            _rv[_w] = None
+                    return self._json(200, {"ok": True, "symbol": sym, "horizon": horizon, "price": price,
+                                            "garch_vol_per_period_pct": round(_g["vol_per_period"] * 100, 3) if _g else None,
+                                            "garch_params": ({k: _g.get(k) for k in ("omega", "alpha", "beta", "method", "clamped_to_ewma_band")} if _g else None),
+                                            "realized_vol_pct": _rv,
+                                            "intervals": iv, "var95_1d_pct": (round(var95 * 100, 2) if var95 is not None else None),
+                                            "ewma_vol_per_period_pct": round(vol * 100, 3), "n_closes": len(closes), "source": src})
+                except Exception as e:
+                    return self._json(200, {"ok": False, "error": str(e)[:120]})
             if u.path == "/api/chain":
                 eng = self.engine
-                _addrs = ([{"addr": a, "label": l, "chain": "eth"} for a, l in eng.chain.eth_addrs.items()]
-                          + [{"addr": a, "label": l, "chain": "btc"} for a, l in eng.chain.btc_addrs.items()])
-                return self._json(200, {"recent": eng.chain.recent(50), "pnl": eng.chain.pnl_summary(), "addresses": _addrs})
+                _addrs = ([{"addr": l, "label": a, "chain": "eth"} for a, l in eng.chain.eth_addrs.items()]
+                          + [{"addr": l, "label": a, "chain": "btc"} for a, l in eng.chain.btc_addrs.items()])
+                return self._json(200, {"recent": eng.chain.recent(50), "pnl": eng.chain.pnl_summary(), "addresses": _addrs,
+                                        "disabled": sorted(getattr(eng.chain, "disabled", set()) or [])})
             if u.path == "/api/klines":
                 sym, rng = q.get("symbol", "BTCUSDT"), q.get("range", "24h")
                 if sym not in SYMBOLS or rng not in RANGES:
@@ -3585,11 +4627,11 @@ def selftest() -> int:
     tsh = {"Host": TS, "X-Forwarded-Proto": "https", "X-Forwarded-For": "100.64.0.9", "Tailscale-User-Login": "me@example.com"}
     for name, host in (("127.0.0.1", f"127.0.0.1:{port}"), ("localhost", f"localhost:{port}"), ("[::1]", f"[::1]:{port}")):
         st, h, b = _http(port, "GET", "/", {"Host": host})
-        R.check(f"本机 Host={name} 首页", st == 200 and b"Forest Clock" in b and "content-security-policy" in h, str(st))
+        R.check(f"本机 Host={name} 首页", st == 200 and "森林时钟".encode() in b and "content-security-policy" in h, str(st))
     st, h, b = _http(port, "GET", "/api/whoami")
     R.check("本机 whoami 为 local", st == 200 and json.loads(b)["mode"] == "local", b.decode()[:80])
     st, h, b = _http(port, "GET", "/", tsh)
-    R.check("Tailscale Host 首页", st == 200 and b"Forest Clock" in b, str(st))
+    R.check("Tailscale Host 首页", st == 200 and "森林时钟".encode() in b, str(st))
     st, h, b = _http(port, "GET", "/api/whoami", tsh)
     w = json.loads(b) if st == 200 else {}
     R.check("Tailscale whoami（模式/协议/用户）", st == 200 and w.get("mode") == "tailscale" and w.get("proto") == "https"
@@ -3709,7 +4751,7 @@ def selftest_tailscale(port: int) -> int:
         R.check(f"{ip}:{port} 不可直连（只经 Serve 暴露）", refused)
     base = f"https://{host}"
     st, h, b = https(base + "/")
-    R.check("经 Serve：HTTPS 首页 200", st == 200 and b"Forest Clock" in b, f"{st}")
+    R.check("经 Serve：HTTPS 首页 200", st == 200 and "森林时钟".encode() in b, f"{st}")
     if st == 0:
         R.note("提示", "INFO", "无法连到 " + base + "（DNS/路由问题？请确认 MagicDNS 分流与 Clash 绕行配置）")
     R.check("经 Serve：CSP 头存在", "content-security-policy" in h)

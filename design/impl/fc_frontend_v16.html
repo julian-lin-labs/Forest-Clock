@@ -1,0 +1,155 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>森林时钟</title><style>
+*{box-sizing:border-box;margin:0;font-family:-apple-system,"PingFang SC",sans-serif}
+body{background:#f1f1ef;color:#131722;padding:14px 14px 110px}
+button{-webkit-tap-highlight-color:transparent;color:#131722}
+.top{display:flex;align-items:center;gap:12px;padding:6px 2px 14px}.top h1{font-size:30px}.sp{flex:1}
+.icon{font-size:24px;background:none;border:0}
+.card{background:rgba(255,255,255,.78);backdrop-filter:blur(18px);border-radius:26px;padding:20px;box-shadow:0 8px 28px rgba(0,0,0,.06);margin-bottom:12px}
+.row{display:flex;gap:12px}.price{font-size:46px;font-weight:800;letter-spacing:-1px}
+.up{color:#195432;font-weight:700}.down{color:#d92d20;font-weight:700}.small{color:#6b7280;font-size:13px}
+.seg{display:inline-flex;background:#e8eae8;border-radius:999px;padding:4px}
+.seg button{border:0;background:transparent;padding:8px 18px;border-radius:999px;font-size:15px;white-space:nowrap}
+.seg button.on{background:#fff;font-weight:700;box-shadow:0 2px 8px rgba(0,0,0,.08)}
+.pred{background:#195432;color:#fff;min-height:230px}.pred .small{color:#cfe3d4}
+.pred .big{font-size:27px;font-weight:800;line-height:1.4;margin:12px 0}
+.badge{display:inline-block;background:#d1e4d4;color:#195432;border-radius:999px;padding:4px 12px;font-size:13px;font-weight:700}
+.whale{display:flex;justify-content:space-between;padding:13px 2px;border-top:1px solid #e5e7e5;font-size:15px}
+.nav{position:fixed;left:14px;right:86px;bottom:22px;height:64px;border-radius:999px;background:rgba(255,255,255,.82);backdrop-filter:blur(20px);display:flex;box-shadow:0 10px 30px rgba(0,0,0,.12);z-index:9}
+.nav button{flex:1;border:0;background:none;font-size:15px;border-radius:999px}
+.nav button.on{background:#d1e4d4;color:#195432;font-weight:800}
+.search{position:fixed;right:14px;bottom:22px;width:64px;height:64px;border-radius:50%;border:0;background:rgba(255,255,255,.88);backdrop-filter:blur(20px);font-size:26px;box-shadow:0 10px 30px rgba(0,0,0,.12);z-index:9}
+.ticker{overflow:hidden;white-space:nowrap;background:#111;border-radius:14px;padding:12px 0;margin-bottom:12px;color:#fff;font-weight:600}
+.ticker div{display:inline-block;animation:flow 30s linear infinite}
+@keyframes flow{from{transform:translateX(0)}to{transform:translateX(-50%)}}
+.btn{background:#195432;color:#fff;border:0;border-radius:999px;padding:12px 26px;font-size:16px;font-weight:700}
+.btn2{background:#e8eae8;border:0;border-radius:999px;padding:12px 26px;font-size:16px}
+.page{display:none}.page.on{display:block}
+.detail{display:none}.detail.on{display:block}
+.pos{padding:14px 2px;border-top:1px solid #e5e7e5}.pos b{font-size:19px}
+input{width:100%;font-size:24px;padding:14px;border:0;border-radius:14px;background:#eee}
+.lev{height:120px;overflow-y:scroll;scroll-snap-type:y mandatory;text-align:center}
+.lev div{height:40px;line-height:40px;scroll-snap-align:center;color:#999;font-size:17px}
+.lev div.on{color:#195432;font-weight:800;font-size:26px}
+.longshort{display:flex;gap:12px}.longshort button{flex:1;height:58px;border-radius:999px;border:0;color:#fff;font-size:20px;font-weight:800}
+</style></head><body>
+<div class="top"><button class="icon">☰</button><h1 id="title">行情</h1><div class="sp"></div><button class="icon">···</button></div>
+
+<section class="page on" id="p-market">
+ <div class="card">
+  <div class="seg" id="coinSeg"><button class="on" data-c="BTCUSDT">比特币</button><button data-c="ETHUSDT">以太坊</button><button data-c="STOCK">股票</button></div>
+  <div class="price" id="price">--</div><div class="up" id="chg">今天 --</div>
+  <canvas id="kl" width="640" height="170" style="width:100%;margin-top:8px"></canvas>
+  <div class="seg" id="klSeg"><button class="on" data-kl="1h">1小时</button><button data-kl="24h">24小时</button><button data-kl="7d">7天</button></div>
+  <div class="small" style="margin-top:8px">风险温度计 · 中</div>
+ </div>
+ <div class="row"><div class="card pred" style="flex:1.7">
+  <div class="seg"><button class="on">短线</button><button>长线</button></div>
+  <div style="margin-top:10px"><span class="badge" id="score">最近100次对 -- 次</span></div>
+  <div class="big" id="pred">未来1小时：--</div><div class="small" id="advice">建议：--</div></div>
+ <div style="flex:1"><div class="card"><div class="small">记分牌</div><b style="font-size:26px" id="score2">--/100</b></div>
+ <div class="card"><div class="small">风险</div><b style="font-size:22px">中</b><div class="small">波动正常</div></div></div></div>
+ <div class="card"><b>巨鲸在做什么</b><span style="float:right;font-size:20px">＋</span><div id="whales"></div></div>
+</section>
+
+<section class="page" id="p-position">
+ <div class="ticker"><div id="tick">加载中…&nbsp;&nbsp;·&nbsp;&nbsp;</div></div>
+ <div class="card" onclick="showDetail('sim')">
+  <div class="small">我的模拟盘</div><div class="price" id="equity">--</div>
+  <div id="pnl" class="up">--</div>
+  <canvas id="eq" width="640" height="130" style="width:100%"></canvas>
+  <button class="btn" onclick="event.stopPropagation();showDetail('trade')">交易</button>
+  <button class="btn2" onclick="event.stopPropagation();showDetail('sim')">持仓</button>
+ </div>
+ <div class="row">
+  <div class="card" style="flex:1;min-height:170px" onclick="showDetail('short')"><div class="small">软件短仓</div><div class="price" style="font-size:32px" id="shortEq">--</div><div id="shortPnl">--</div></div>
+  <div class="card" style="flex:1;min-height:170px" onclick="showDetail('long')"><div class="small">软件长仓</div><div class="price" style="font-size:32px" id="longEq">--</div><div id="longPnl">--</div></div>
+ </div>
+</section>
+
+<section class="detail" id="d-sim"><button class="btn2" onclick="back()">‹ 返回</button>
+ <div class="card" style="margin-top:12px"><b style="font-size:22px">我的模拟盘</b><div class="small" id="simInit">初始资金 --</div><div id="simPos"></div>
+ <button class="btn" style="margin-top:14px">交易历史</button> <button class="btn2">重置全部资产</button></div></section>
+<section class="detail" id="d-short"><button class="btn2" onclick="back()">‹ 返回</button>
+ <div class="card" style="margin-top:12px"><b style="font-size:22px">软件短仓</b><div class="small">初始资金 100,000</div><div id="shortPos"></div>
+ <button class="btn" style="margin-top:14px">交易历史</button></div></section>
+<section class="detail" id="d-long"><button class="btn2" onclick="back()">‹ 返回</button>
+ <div class="card" style="margin-top:12px"><b style="font-size:22px">软件长仓</b><div class="small">初始资金 100,000</div><div id="longPos"></div>
+ <button class="btn" style="margin-top:14px">交易历史</button></div></section>
+
+<section class="detail" id="d-trade"><button class="btn2" onclick="back()">‹ 返回</button>
+ <div class="card" style="margin-top:12px">
+  <div class="seg" id="tradeSeg"><button class="on">比特币</button><button>以太坊</button><button>股票</button></div>
+  <div class="price" id="tradePrice">--</div>
+  <div class="small" style="margin:14px 0 6px">交易金额（USDT）</div>
+  <input id="amt" type="number" value="1000" inputmode="decimal">
+  <div class="small" id="qty" style="margin-top:8px">约 -- 个</div>
+  <div class="small" style="margin:16px 0 6px">杠杆（上下滑）</div>
+  <div class="lev" id="lev"><div data-l="1">无杠杆</div><div data-l="2">2倍</div><div data-l="3" class="on">3倍</div><div data-l="5">5倍</div><div data-l="10">10倍</div></div>
+  <div class="small" id="margin">保证金 -- USDT</div>
+  <div class="longshort" style="margin-top:18px"><button style="background:#195432">多</button><button style="background:#d92d20">空</button></div>
+  <div class="small" id="funding" style="margin-top:12px">资金费率 --</div>
+ </div></section>
+
+<section class="page" id="p-news">
+ <div class="seg"><button class="on">加密货币</button><button>关注股</button><button>电报通知</button></div>
+ <div id="news" style="margin-top:12px"></div>
+</section>
+
+<nav class="nav"><button class="on" data-p="market">行情</button><button data-p="position">仓位</button><button data-p="news">新闻</button></nav>
+<button class="search">⌕</button>
+<script>
+const $=id=>document.getElementById(id);let coin='BTCUSDT',state={},lev=3;
+function fmt(n){return Number(n).toLocaleString('en-US',{maximumFractionDigits:2})}
+document.querySelectorAll('.nav button').forEach(b=>b.onclick=()=>{back();
+ document.querySelectorAll('.nav button').forEach(x=>x.classList.remove('on'));b.classList.add('on');
+ document.querySelectorAll('.page').forEach(x=>x.classList.remove('on'));
+ $('p-'+b.dataset.p).classList.add('on');$('title').textContent=b.textContent;});
+function showDetail(n){document.querySelectorAll('.page').forEach(x=>x.classList.remove('on'));
+ document.querySelectorAll('.detail').forEach(x=>x.classList.remove('on'));$('d-'+n).classList.add('on');}
+function back(){document.querySelectorAll('.detail').forEach(x=>x.classList.remove('on'));
+ const cur=document.querySelector('.nav button.on');if(cur)$('p-'+cur.dataset.p).classList.add('on');}
+document.querySelectorAll('#coinSeg button').forEach(b=>b.onclick=()=>{
+ document.querySelectorAll('#coinSeg button').forEach(x=>x.classList.remove('on'));b.classList.add('on');
+ coin=b.dataset.c;renderPrice();drawK(curKl);});
+let curKl='1h';
+document.querySelectorAll('#klSeg button').forEach(b=>b.onclick=()=>{
+ document.querySelectorAll('#klSeg button').forEach(x=>x.classList.remove('on'));b.classList.add('on');
+ curKl=b.dataset.kl;drawK(curKl);});
+function sym(){return state.symbols?.[coin]||{}}
+function renderPrice(){const s=sym();if(s.price){$('price').textContent=fmt(s.price);$('tradePrice').textContent=fmt(s.price);}
+ const c=s.change_pct??s.chg;if(c!=null){$('chg').textContent='今天 '+(c>=0?'▲ +':'▼ ')+Number(c).toFixed(2)+'%';
+ $('chg').className=c>=0?'up':'down';}updAmt();}
+async function drawK(p){try{const k=await(await fetch('/api/klines?symbol='+coin+'&period='+p)).json();
+ const d=(k.candles||k||[]).map(v=>v.close||v[4]);if(!d.length)return;
+ const c=$('kl'),x=c.getContext('2d'),mn=Math.min(...d),mx=Math.max(...d);
+ x.clearRect(0,0,640,170);x.strokeStyle='#195432';x.lineWidth=3;x.beginPath();
+ d.forEach((v,i)=>{const px=i/(d.length-1)*630+5,py=160-(v-mn)/(mx-mn||1)*150;i?x.lineTo(px,py):x.moveTo(px,py)});x.stroke();}catch(_){}}
+function posHtml(list){if(!list||!list.length)return '<div class="pos">暂无持仓</div>';
+ return list.map(p=>`<div class="pos"><b>${p.symbol||''} ${p.side==='short'?'做空':'做多'}</b>
+ <div>数量 ${p.qty??p.amount??'--'} · 买入价 ${p.entry??p.entry_price??'--'} · ${p.leverage?p.leverage+'倍杠杆':'无杠杆'}</div>
+ <div class="${(p.pnl||0)>=0?'up':'down'}">浮${(p.pnl||0)>=0?'盈 +':'亏 '}${p.pnl??'--'}</div></div>`).join('');}
+async function load(){try{state=await(await fetch('/api/state')).json();renderPrice();
+ const w=state.whale?.addrs||[];$('whales').innerHTML=w.slice(0,5).map(a=>
+  `<div class="whale"><span>${a.label||'巨鲸'}</span><span>${a.summary||''}</span></div>`).join('');
+ const sim=state.sim||state.paper||{};if(sim.equity)$('equity').textContent=fmt(sim.equity);
+ if(sim.pnl!=null)$('pnl').textContent='总盈亏 '+(sim.pnl>=0?'+':'')+fmt(sim.pnl);
+ $('simPos').innerHTML=posHtml(sim.positions);
+ const sh=state.software_short||{},lo=state.software_long||{};
+ if(sh.equity)$('shortEq').textContent=fmt(sh.equity);if(lo.equity)$('longEq').textContent=fmt(lo.equity);
+ $('shortPos').innerHTML=posHtml(sh.positions);$('longPos').innerHTML=posHtml(lo.positions);
+ const f=state.funding?.BTCUSDT??state.funding_rate;
+ if(f!=null)$('funding').textContent='资金费率 '+(f*100).toFixed(3)+'% / 8小时';
+ const tick=(state.ticker||[]).join(' · ')||'最近成交 · 资金费率 · 巨鲸动作 · 预测方向 · 风险等级';
+ $('tick').innerHTML=(tick+'&nbsp;&nbsp;·&nbsp;&nbsp;').repeat(2);
+}catch(_){}}
+function updAmt(){const a=parseFloat($('amt').value)||0,p=sym().price||0;
+ $('qty').textContent=p?'约 '+(a/p).toFixed(4)+' 个':'约 -- 个';
+ $('margin').textContent='保证金 '+fmt(a/lev)+' USDT';}
+$('amt').oninput=updAmt;
+$('lev').onscroll=()=>{const i=Math.round($('lev').scrollTop/40);
+ document.querySelectorAll('#lev div').forEach((d,j)=>d.classList.toggle('on',j===i));
+ lev=parseInt(document.querySelectorAll('#lev div')[i]?.dataset.l||3);updAmt();};
+load();drawK('1h');setInterval(load,5000);
+</script></body></html>
